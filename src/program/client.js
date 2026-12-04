@@ -7,16 +7,17 @@
  * instruction data = sha256("global:<name>")[0..8] ++ borsh args;
  * account data = sha256("account:<Name>")[0..8] ++ borsh fields.
  */
-import { createHash } from "node:crypto";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { Buffer } from "buffer";
 import { PublicKey, TransactionInstruction, SystemProgram, SYSVAR_INSTRUCTIONS_PUBKEY, Ed25519Program } from "@solana/web3.js";
 import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { ed25519 } from "@noble/curves/ed25519";
 
-export const PROGRAM_ID = new PublicKey(process.env.TORQUE_PROGRAM_ID || "FFrRdbCZNDkMH2RyEanQvYCXPE4LGqrJ2uwozkHse1dw");
+export const PROGRAM_ID = new PublicKey(globalThis.process?.env?.TORQUE_PROGRAM_ID || "FFrRdbCZNDkMH2RyEanQvYCXPE4LGqrJ2uwozkHse1dw");
 export const KIND = { put: 0, call: 1 };
 export const UNIT = 1_000_000n;
 
-const sha = (s) => createHash("sha256").update(s).digest();
+const sha = (s) => Buffer.from(sha256(typeof s === "string" ? new TextEncoder().encode(s) : s));
 const disc = (name) => sha(`global:${name}`).subarray(0, 8);
 export const accountDisc = (name) => sha(`account:${name}`).subarray(0, 8);
 

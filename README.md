@@ -202,6 +202,17 @@ node scripts/hedge.mjs --holding 120 --asset SOL # perp hedge for a spot holding
 
 Behind an HTTPS proxy, run with `NODE_USE_ENV_PROXY=1`.
 
+### The web app (`app/`)
+
+Protect, market chain, trade panel (buy, sell back, write, cover), portfolio and claims, settlement detail, Earn and the vault, with wallet connect through the Wallet Standard (Phantom, Solflare, Backpack). It reads the program on devnet and gets prices and signed quotes from the pricer.
+
+```bash
+node scripts/pricer.mjs                          # the app needs the pricer on :8787
+cd app && npm install && npm run dev             # http://localhost:5173
+```
+
+`VITE_PRICER_URL` and `VITE_RPC_URL` point it elsewhere. On devnet the wallet menu has "Get test USDC" (the pricer's faucet).
+
 ## How CoinGecko is used
 
 - `/simple/price`: spot price for quotes and for the hedge keeper.

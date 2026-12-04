@@ -24,3 +24,9 @@ A running record of product rules. Newest last.
     - **Margin:** topped up to 3x leverage whenever it would exceed 5x. With no margin headroom left, only trades that shrink the position go.
     - **Spare margin:** flagged for the admin, respecting Phoenix's 150-slot deposit cooldown.
     The hedger key signs everything the keeper sends. On-chain it may trade, and deposit only along a pinned path: the vault's hedge account → a vault-owned collateral account → the vault's own Phoenix trader account. Only the admin withdraws.
+11. **Settlement keeper (src/settlement, scripts/settler.mjs).**
+    - **Window:** 30 minutes either side of expiry, the same window the hedge keeper unwinds across.
+    - **Price:** the mean of CoinGecko's 5-minute prices in the window. A price far from its neighbours is dropped as a spike; a real trend is kept.
+    - **Data quality:** it needs at least 6 prices and no gap longer than 15 minutes.
+    - **Cross-check:** against the average of Phoenix's 1-minute mark prices. It signs only if the two agree within 2%. Otherwise it holds and says why, and a person decides. It never settles on one source alone.
+    - **Collateral:** after the dispute window it returns writers' collateral (`claim_written`, which anyone may send). Buyers claim their own payouts.

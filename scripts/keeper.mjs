@@ -23,6 +23,7 @@
  * from CoinGecko (floored per market); the Phoenix mark price.
  */
 import "./load-env.mjs";
+import { heartbeat } from "./status.mjs";
 import { readFileSync } from "node:fs";
 import { Connection, Keypair, PublicKey, Transaction, ComputeBudgetProgram } from "@solana/web3.js";
 import bs58 from "bs58";
@@ -105,6 +106,14 @@ async function once() {
   console.log(
     `${new Date().toISOString()} ${asset} spot ${inp.spot} mark ${inp.mark.toFixed(2)} vol ${(inp.vol * 100).toFixed(0)}% | ${r.state.series.length} series, book delta ${p.delta.toFixed(3)}, target ${p.target}, held ${p.current}, equity ${p.equity.toFixed(2)}`
   );
+  heartbeat("keeper", {
+    ok: true,
+    sending: SEND,
+    signer: hedger?.publicKey.toBase58() ?? null,
+    asset,
+    summary: `book delta ${p.delta.toFixed(3)}, target ${p.target}, held ${p.current}, ${r.txs.length} action(s)`,
+    attention: p.requests.map((q) => ({ label: `admin: ${q.action} ${q.amount} USDC`, reason: q.note })),
+  });
   for (const n of p.notes) console.log(`  ${n}`);
   for (const q of p.requests) console.log(`  admin: ${q.action} ${q.amount} USDC (${q.note})`);
   for (const tx of r.txs) {
@@ -128,6 +137,7 @@ do {
     await once();
   } catch (e) {
     console.error(`  step failed: ${e.message}`);
+    heartbeat("keeper", { ok: false, sending: SEND, signer: hedger?.publicKey.toBase58() ?? null, asset, summary: "step failed", error: e.message, attention: [] });
   }
   if (args.once === "true") break;
   await new Promise((r) => setTimeout(r, interval));

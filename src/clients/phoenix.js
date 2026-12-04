@@ -33,6 +33,15 @@ export class Phoenix {
     return this.get(`/v1/view/orderbook/${encodeURIComponent(symbol)}`);
   }
 
+  /**
+   * 1-minute candles between two unix times (seconds), oldest first:
+   * [{ t, close, mark }] with t in seconds and mark = Phoenix's mark price.
+   */
+  async candles(symbol, from, to) {
+    const rows = await this.get(`/v1/candles/${encodeURIComponent(symbol)}?timeframe=1m&startTime=${from * 1000}&endTime=${to * 1000}&limit=2500`);
+    return rows.map((c) => ({ t: Math.floor(c.time / 1000), close: c.close, mark: c.markClose ?? c.close }));
+  }
+
   /** marketParams for `symbol`, from one markets call and one stats call. */
   async params(symbol) {
     const [ms, ss] = await Promise.all([this.markets(), this.stats()]);

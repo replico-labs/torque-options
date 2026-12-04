@@ -7,6 +7,7 @@
  *
  * The demo buyer's key is kept in ~/.config/torque-keys/demo-buyer.json
  * (devnet only). The deployer funds it and mints its test USDC.
+ * --expiry <unix seconds> picks any expiry (e.g. the next hour, to see settlement).
  */
 import "./load-env.mjs";
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
@@ -38,8 +39,8 @@ const kind = args.kind || "put";
 const chain = await (await fetch(`${PRICER}/chain?asset=${asset}`)).json();
 if (chain.error) throw new Error(chain.error);
 const expiries = [...new Set(chain.rows.map((r) => r.expiry))];
-const expiry = expiries[Math.min(Number(args["expiry-index"] ?? 3), expiries.length - 1)];
-const row = chain.rows.filter((r) => r.expiry === expiry).reduce((a, b) => (Math.abs(b.strike - chain.spot) < Math.abs(a.strike - chain.spot) ? b : a));
+const expiry = args.expiry ? Number(args.expiry) : expiries[Math.min(Number(args["expiry-index"] ?? 3), expiries.length - 1)];
+const row = (chain.rows.some((r) => r.expiry === expiry) ? chain.rows.filter((r) => r.expiry === expiry) : chain.rows).reduce((a, b) => (Math.abs(b.strike - chain.spot) < Math.abs(a.strike - chain.spot) ? b : a));
 const key = { asset, kind, strike: row.strike, cap: kind === "call" ? row.call.cap : 0, expiry };
 console.log(`${asset} spot ${chain.spot}, vol ${(chain.vol * 100).toFixed(0)}%: buying ${args.qty || 2} ${kind} K=${key.strike}${key.cap ? ` cap ${key.cap}` : ""} expiring ${new Date(expiry * 1000).toISOString()}`);
 

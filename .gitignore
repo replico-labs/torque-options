@@ -9,3 +9,6 @@ wallet*.json
 target/
 .anchor/
 test-ledger/
+deploy/settlements/
+dist/
+deploy/status/

@@ -40,6 +40,16 @@ export class CoinGecko {
     return toDaily(r.prices);
   }
 
+  /**
+   * Prices between two unix times (seconds): [{ t, price }] with t in
+   * seconds, oldest first. CoinGecko picks the granularity from the range
+   * (about 5-minutely for ranges under a day).
+   */
+  async rangePrices(id, from, to) {
+    const r = await this.get(`/coins/${encodeURIComponent(id)}/market_chart/range`, { vs_currency: "usd", from, to });
+    return (r.prices ?? []).map(([ms, price]) => ({ t: Math.floor(ms / 1000), price }));
+  }
+
   /** Coin data for a Solana token mint (used to confirm what a mint is). */
   tokenByMint(mint) {
     return this.get(`/coins/solana/contract/${encodeURIComponent(mint)}`);
