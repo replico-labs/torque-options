@@ -96,7 +96,7 @@ for (const l of bt.limits) console.log(`  * ${l}`);
 
 const spot = prices.at(-1).price;
 const c = comparePerpVsPut({ S: spot, holding, days, vol, perp: h });
-console.log(`\nPerp hedge vs an at-the-money ${days}-day put (theoretical)`);
+console.log(`\nPerp hedge vs an at-the-money ${days}-day put (model price)`);
 console.log(`  Put premium ${usd(c.put.premium)} (${pct(c.put.premiumPct, 2)} of the holding); perp net cost ${usd(c.perp.cost)}`);
 console.log("  Move     Unhedged      Perp hedge    Put");
 for (const r of c.scenarios) console.log(`  ${pct(r.move, 0).padStart(5)}  ${usd(r.unhedged).padStart(12)}  ${usd(r.perpHedged).padStart(12)}${r.perpLiquidated ? "*" : " "}  ${usd(r.putProtected).padStart(12)}`);
