@@ -1,0 +1,15 @@
+{
+  "usdcMint": "DqgiobKJQYosHJFypJkT17sghtSjYjcuAbYA684Kry8n",
+  "programId": "FFrRdbCZNDkMH2RyEanQvYCXPE4LGqrJ2uwozkHse1dw",
+  "vault": "8d9zZAoG9U9Qrn2Zwv2A4oaCrDStWQdToLF87FGxDX1d",
+  "usdcVault": "5Wzpgyw14TQK9y2QZ7eHyysgDwjPCEq5dcr3uPbnTaoE",
+  "shareMint": "AxTvQsqL2EdTEDxMQ9aDh2aTnNVHPk6PKZgHLtAx85Ny",
+  "admin": "4WEKwcHx5wsh9QawSSCpkiQKMLpiuoEpvhfGfGW1p1Tk",
+  "quoteSigner": "4x3joTge7iU8JMuvyJVfgm8yvJZ4VVCAw3zZyZyFTVs4",
+  "oracleSigner": "37rEGVgQwFJj3Ng4V6F44AZzBubteULoSJ1zGkyGUDUQ",
+  "markets": {
+    "SOL": "B4gaHsBagzSMVY37yky8KVFq6oY5vaAksYNxnZdYUjXM",
+    "BTC": "AHuKZAzfeCQQzG1MTdcZY3Q1k9UZaAxHCY75iMFAeeB",
+    "ETH": "GtBeUcKDxh4RN2KRuvBC5Cw41S6iBcLbBfp8Hv6ySBxF"
+  }
+}

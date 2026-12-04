@@ -1,0 +1,19 @@
+[toolchain]
+anchor_version = "0.32.1"
+
+[features]
+resolution = true
+skip-lint = false
+
+[programs.localnet]
+torque_options = "FFrRdbCZNDkMH2RyEanQvYCXPE4LGqrJ2uwozkHse1dw"
+
+[programs.devnet]
+torque_options = "FFrRdbCZNDkMH2RyEanQvYCXPE4LGqrJ2uwozkHse1dw"
+
+[provider]
+cluster = "devnet"
+wallet = "~/.config/solana/id.json"
+
+[scripts]
+test = "npm test"

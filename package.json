@@ -1,0 +1,24 @@
+{
+  "name": "torque-hedge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Delta-hedge assistant: hedge Solana holdings with Phoenix perps, sized and backtested on CoinGecko data.",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "hedge": "node scripts/hedge.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@ellipsis-labs/rise": "0.6.2",
+    "@noble/curves": "^1.9.7",
+    "@solana/spl-token": "^0.4.14",
+    "@solana/web3.js": "1.98.4"
+  },
+  "devDependencies": {
+    "@solana/kit": "^8.6.0",
+    "litesvm": "^1.6.3"
+  }
+}
