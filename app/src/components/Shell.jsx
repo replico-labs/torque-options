@@ -18,7 +18,7 @@ const NAV = [
   ["/earn", "Earn"],
   ["/vault", "Vault"],
   ["/portfolio", "Portfolio"],
-  ["/hedge", "Hedge planner"],
+  ["/hedge", "Hedge"],
 ];
 
 export function TopBar() {
@@ -35,7 +35,7 @@ export function TopBar() {
         </span>
       </Link>
       <nav className="nav" aria-label="Main">
-        {NAV.slice(0, 4).map(([to, l]) => (
+        {NAV.map(([to, l]) => (
           <NavLink key={to} to={to} end={to === "/"} className={({ isActive }) => (isActive ? "on" : "")}>{l}</NavLink>
         ))}
       </nav>
