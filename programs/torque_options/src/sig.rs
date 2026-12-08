@@ -22,6 +22,7 @@ pub const TAG_SELL: &[u8; 8] = b"TQSEL001";
 pub const TAG_SETTLE: &[u8; 8] = b"TQSET001";
 pub const TAG_WRITE: &[u8; 8] = b"TQWRT001";
 pub const TAG_COVER: &[u8; 8] = b"TQCOV001";
+pub const TAG_LOCK: &[u8; 8] = b"TQLCK001";
 
 /// Checks that the instruction just before this one is an Ed25519 verify of
 /// `message` by `signer`.

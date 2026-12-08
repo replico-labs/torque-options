@@ -6,17 +6,17 @@ import { api } from "../lib/api.js";
 import { PHOENIX_TRADE } from "../lib/config.js";
 import { usd, price, pct, pnl, tone, when, num } from "../lib/format.js";
 import { perpHedge, unit } from "../lib/options.js";
-import { AssetPicker, Skel } from "../components/Bits.jsx";
+import { AssetPicker, Skel } from "./Bits.jsx";
 
 const LEVERAGE = [2, 3, 5];
 const PUT_LEVEL = 0.94;
 const WEEK = 7 * 86400;
 
 /**
- * Hedge planner: what a Phoenix short would take to offset a holding, next to
- * a put, and how each would have done over the past four weeks.
+ * Hedge a holding: what a Phoenix short would take to offset it, next to a put,
+ * and how each would have done over the past four weeks. Shown in Portfolio.
  */
-export default function HedgePlanner() {
+export default function HedgeTool() {
   const { marketOf } = useData();
   const [asset, setAsset] = useState("SOL");
   const [held, setHeld] = useState("100");
@@ -68,11 +68,8 @@ export default function HedgePlanner() {
   const putCost = put ? put.ask * q : null;
 
   return (
-    <main className="page" style={{ maxWidth: 1100 }}>
-      <div className="col" style={{ gap: 6 }}>
-        <h1 className="h2">Hedge planner</h1>
-        <span className="mu">A perp can offset price moves instead of, or alongside, a put.</span>
-      </div>
+    <div className="col" style={{ gap: 16 }}>
+      <span className="mu">Hold something outside Torque? Compare offsetting it with a short on Phoenix against buying a put here.</span>
 
       <div className="row" style={{ gap: 16, alignItems: "stretch" }}>
         <div className="card" style={{ flex: "1 1 280px" }}>
@@ -166,6 +163,6 @@ export default function HedgePlanner() {
       <span className="small mu">
         The short locks today's price in both directions. The put gives up its premium but keeps the gains. The vault does the first for itself: it sells puts and offsets the risk on Phoenix.
       </span>
-    </main>
+    </div>
   );
 }

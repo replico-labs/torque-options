@@ -14,12 +14,12 @@
   "dependencies": {
     "@ellipsis-labs/rise": "0.6.2",
     "@noble/curves": "^1.9.7",
+    "@solana/kit": "^8.6.0",
     "@solana/spl-token": "^0.4.14",
     "@solana/web3.js": "1.98.4",
     "buffer": "^6.0.3"
   },
   "devDependencies": {
-    "@solana/kit": "^8.6.0",
     "litesvm": "^1.6.3"
   }
 }

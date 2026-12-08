@@ -20,6 +20,7 @@ export const api = {
   history: (asset, days) => call(`/history?asset=${encodeURIComponent(asset)}&days=${days}`),
   settlement: (series) => call(`/settlement?series=${encodeURIComponent(series)}`),
   quote: (body) => post("/quote", body),
-  faucet: (wallet) => post("/faucet", { wallet }),
+  faucet: (wallet, asset) => post("/faucet", { wallet, asset }),
   status: () => call("/status"),
+  fork: () => call("/fork"),
 };

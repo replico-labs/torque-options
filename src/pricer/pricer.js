@@ -29,7 +29,7 @@ export const DEFAULTS = {
   maxDays: 35,
 };
 
-const SIDE = { buy: "ask", cover: "ask", sell: "bid", write: "bid" };
+const SIDE = { buy: "ask", cover: "ask", sell: "bid", write: "bid", lock: "bid" };
 
 /** Fair value per unit of a series (capped calls: call(K) - call(cap)). */
 export function fairValue({ kind, strike, cap = 0, days, spot, vol }) {
@@ -43,7 +43,8 @@ export function fairValue({ kind, strike, cap = 0, days, spot, vol }) {
  */
 export function quoteSeries({ series, spot, vol, now, book = { utilisation: 0, vegaShare: 0 }, cfg = DEFAULTS }) {
   const days = (series.expiry - now) / 86_400;
-  const maxPay = series.kind === "put" ? series.strike : series.cap - series.strike;
+  // A covered call is worth less than the token it locks.
+  const maxPay = series.kind === "put" ? series.strike : series.kind === "covered" ? spot : series.cap - series.strike;
   // Short vol (negative vega): raise both sides, so buyers pay more and writers are paid more.
   const lean = -cfg.skewVolPerVegaShare * (book.vegaShare ?? 0);
   const spread = cfg.baseSpreadVol + cfg.utilSpreadVol * Math.min(1, Math.max(0, book.utilisation ?? 0));
@@ -58,14 +59,18 @@ export function quoteSeries({ series, spot, vol, now, book = { utilisation: 0, v
 
 /** Why a series can't be quoted, or null. */
 export function checkSeries({ series, spot, now, saleCutoffSecs = 0, side, cfg = DEFAULTS }) {
-  if (!["put", "call"].includes(series.kind)) return "kind must be put or call";
+  if (!["put", "call", "covered"].includes(series.kind)) return "kind must be put, call or covered";
+  // Covered calls are only bought from token holders (side "lock"), and only
+  // struck at or above spot: you agree to sell above today's price.
+  if ((series.kind === "covered") !== (side === "lock")) return series.kind === "covered" ? "covered calls are only written by locking tokens" : "locking tokens writes a covered call";
+  if (series.kind === "covered" && (series.cap || series.strike < spot)) return "a covered call has no cap and a strike at or above spot";
   if (series.kind === "call" && !(series.cap > series.strike)) return "a call needs a cap above its strike";
   if (series.kind === "put" && series.cap) return "puts have no cap";
   if (series.expiry <= now) return "expired";
   // Covering (closing) is allowed up to expiry; opening and selling back stop at the cutoff.
   if (side !== "cover" && series.expiry - saleCutoffSecs <= now) return "sales for this series are closed";
   if ((series.expiry - now) / 86_400 > cfg.maxDays) return `expiries up to ${cfg.maxDays} days`;
-  if (side === "buy" || side === "write") {
+  if (side === "buy" || side === "write" || side === "lock") {
     const k = series.strike / spot;
     if (k < cfg.strikeBand[0] || k > cfg.strikeBand[1]) return `strike must be ${cfg.strikeBand[0] * 100}%-${cfg.strikeBand[1] * 100}% of spot`;
   }
@@ -83,7 +88,7 @@ const randomNonce = () => randomBytes(8).readBigUInt64LE(0) & ((1n << 63n) - 1n)
  *   slippage   the trader's limit, as a share of the amount (default 1%)
  */
 export function signedQuote({ side, vault, trader, key, qty, spot, vol, now, book, signerSecret, signerPublic, saleCutoffSecs = 0, slippage = 0.01, cfg = DEFAULTS }) {
-  if (!SIDE[side]) throw new RangeError(`side must be buy, sell, write or cover, got ${side}`);
+  if (!SIDE[side]) throw new RangeError(`side must be buy, sell, write, cover or lock, got ${side}`);
   if (!(qty > 0)) throw new RangeError("qty must be positive");
   const series = { kind: key.kind, strike: key.strike, cap: key.cap ?? 0, expiry: key.expiry };
   const why = checkSeries({ series, spot, now, saleCutoffSecs, side, cfg });
@@ -93,7 +98,9 @@ export function signedQuote({ side, vault, trader, key, qty, spot, vol, now, boo
   if (!(perUnit > 0)) throw new RangeError("no bid for this series right now");
   const qtyE6 = toE6(qty);
   // The vault rounds in its own favour: up when it is paid, down when it pays.
-  const raw = (qtyE6 * toE6(perUnit)) / 1_000_000n;
+  // Per-unit price kept to 12 decimals: for cheap units (kSHIB, kBONK) rounding it
+  // to 6 first would be off by a large share of the premium.
+  const raw = (qtyE6 * BigInt(Math.round(perUnit * 1e12))) / 1_000_000_000_000n;
   const amount = SIDE[side] === "ask" ? raw + 1n : raw;
   const limit = SIDE[side] === "ask" ? (amount * BigInt(Math.round((1 + slippage) * 1e6))) / 1_000_000n : (amount * BigInt(Math.round((1 - slippage) * 1e6))) / 1_000_000n;
   const onchainKey = { asset: key.asset, kind: key.kind, strike: toE6(key.strike), cap: toE6(key.cap ?? 0), expiry: BigInt(key.expiry) };

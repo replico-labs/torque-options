@@ -2,8 +2,8 @@
  * Phoenix perps reads over its public REST API (no key needed).
  *
  * Routes are the ones Phoenix's own SDK (@ellipsis-labs/rise, MIT) calls.
- * Order building (the execute step) is not written yet; it will adapt
- * protean-bot's Phoenix client (see README, "Prior work").
+ * Orders are built in src/fork/phoenix.js, adapted from protean-bot's
+ * Phoenix flow (see README, "Credits").
  */
 import { marketParams } from "../market.js";
 
@@ -34,11 +34,12 @@ export class Phoenix {
   }
 
   /**
-   * 1-minute candles between two unix times (seconds), oldest first:
+   * Candles between two unix times (seconds), oldest first:
    * [{ t, close, mark }] with t in seconds and mark = Phoenix's mark price.
+   * timeframe: "1m" (default), "1h" or "1d"; at most 2,500 rows.
    */
-  async candles(symbol, from, to) {
-    const rows = await this.get(`/v1/candles/${encodeURIComponent(symbol)}?timeframe=1m&startTime=${from * 1000}&endTime=${to * 1000}&limit=2500`);
+  async candles(symbol, from, to, timeframe = "1m") {
+    const rows = await this.get(`/v1/candles/${encodeURIComponent(symbol)}?timeframe=${timeframe}&startTime=${from * 1000}&endTime=${to * 1000}&limit=2500`);
     return rows.map((c) => ({ t: Math.floor(c.time / 1000), close: c.close, mark: c.markClose ?? c.close }));
   }
 

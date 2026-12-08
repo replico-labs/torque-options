@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ASSETS } from "../lib/config.js";
+import { ASSETS, GROUPS } from "../lib/config.js";
 import { change, price, mmss, until, hhmm } from "../lib/format.js";
 import { useData } from "../lib/store.jsx";
 import { payoff } from "../lib/options.js";
@@ -37,9 +37,14 @@ export function AssetPicker({ value, onChange, compact = false }) {
         <span aria-hidden="true">▾</span>
       </button>
       {open && (
-        <div className="menu" role="listbox" style={{ left: 0, right: "auto", minWidth: 300 }}>
+        <div className="menu" role="listbox" style={{ left: 0, right: "auto", minWidth: 300, maxHeight: 440, overflowY: "auto", flexDirection: "column", flexWrap: "nowrap" }}>
           <input className="input sm" placeholder="Search assets" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search assets" autoFocus style={{ marginBottom: 6 }} />
-          {list.map((x) => (
+          {GROUPS.map(([g, label]) => {
+            const rows = list.filter((x) => (x.group ?? ASSETS[x.asset]?.group) === g);
+            return rows.length ? (
+              <div key={g} style={{ display: "contents" }}>
+                <div className="label" style={{ padding: "8px 12px 4px" }}>{label}</div>
+                {rows.map((x) => (
             <button
               key={x.asset}
               role="option"
@@ -53,7 +58,7 @@ export function AssetPicker({ value, onChange, compact = false }) {
               <Avatar asset={x.asset} />
               <span style={{ flex: 1 }}>
                 <b>{x.asset}</b> <span className="mu">{ASSETS[x.asset]?.name}</span>
-                <span className="chip" style={{ marginLeft: 6 }}>Crypto</span>
+                {x.source === "phoenix" && <span className="chip" style={{ marginLeft: 6 }} title="Priced and settled on Phoenix's mark price">Phoenix price</span>}
               </span>
               <span className="mono small">
                 {price(x.spot)}
@@ -61,8 +66,10 @@ export function AssetPicker({ value, onChange, compact = false }) {
                 <span className={x.change24h >= 0 ? "pos" : "neg"}>{change(x.change24h)}</span>
               </span>
             </button>
-          ))}
-          <div className="small mu" style={{ padding: "8px 12px" }}>Stocks and commodities: not yet live.</div>
+                ))}
+              </div>
+            ) : null;
+          })}
         </div>
       )}
     </div>

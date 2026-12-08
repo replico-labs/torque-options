@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { useWallet } from "../lib/wallet.jsx";
-import { useData, useNow } from "../lib/store.jsx";
+import { useData, useNow, usePoll } from "../lib/store.jsx";
+import { api } from "../lib/api.js";
 import { useAllSeries } from "../lib/hooks.js";
 import { depositIxs, withdrawIxs, sendIxs, plain } from "../lib/tx.js";
 import { explorer, DEPLOY } from "../lib/config.js";
@@ -21,7 +22,8 @@ export default function Vault() {
     for (const s of series.data ?? []) {
       if (s.settled || now >= s.expiry) continue;
       const m = marketOf(s.asset);
-      if (!m) continue;
+      // Skip a market with no live price (e.g. a price source is down) rather than fail the page.
+      if (!(m?.spot > 0) || !(m?.vol > 0)) continue;
       const u = unit({ ...s, spot: m.spot, vol: m.vol, days: (s.expiry - now) / 86400 });
       out[s.asset] = (out[s.asset] ?? 0) + (s.writtenQty - s.openQty) * u.delta;
     }
@@ -43,7 +45,7 @@ export default function Vault() {
               <Stat label="TVL (NAV)" value={usd(v.nav, 0)} sub="balance + hedge margin − reserved" />
               <Stat label="Share price" value={usd(v.sharePrice, 4)} sub={`${num(v.shares, 0)} shares`} />
               <Stat label="Free liquidity" value={usd(v.free, 0)} sub={`balance ${usd(v.balance, 0)} − reserved ${usd(v.reserved, 0)}`} />
-              <Stat label="Hedge margin posted" value={usd(v.hedgePosted, 0)} sub={v.hedgeLive ? `cap ${pct(v.maxHedge, 0)} of pool` : "hedge not live on devnet"} />
+              <Stat label="Hedge margin posted" value={usd(v.hedgePosted, 0)} sub={v.hedgeLive ? `cap ${pct(v.maxHedge, 0)} of pool` : "hedged on the Phoenix demo fork, below"} />
             </div>
           )}
 
@@ -57,43 +59,50 @@ export default function Vault() {
             </div>
           )}
 
-          <div className="grid g2">
-            <div className="card">
-              <span className="label">Reserved vs cap, by market</span>
-              {(onchainMarkets.data ?? []).map((m) => (
+          <details className="card">
+            <summary>
+              <span className="label">Reserves by market</span>
+              <span className="mono small mu" style={{ marginLeft: "auto" }}>
+                {onchainMarkets.data ? `${usd(onchainMarkets.data.reduce((a, m) => a + m.reserved, 0), 0)} of ${usd(onchainMarkets.data.reduce((a, m) => a + m.cap, 0), 0)} across ${onchainMarkets.data.length} markets` : "—"}
+              </span>
+            </summary>
+              {[...(onchainMarkets.data ?? [])].sort((x, y) => y.reserved - x.reserved || y.cap - x.cap).map((m) => (
                 <div key={m.asset} className="col" style={{ gap: 4 }}>
-                  <div className="between"><b>{m.asset}</b><span className="mono small">{usd(m.reserved / 1000, 1)}k / {usd(m.cap / 1000, 0)}k{!m.enabled && " · paused"}</span></div>
+                  <div className="between"><span style={{ fontWeight: 700, textTransform: "none" }}>{m.asset}</span><span className="mono small">{usd(m.reserved, 0)} of {usd(m.cap, 0)}{!m.enabled && " · paused"}</span></div>
                   <Gauge value={m.reserved / m.cap} max={1} thin />
                 </div>
               ))}
               {!onchainMarkets.data && <Skel h={80} />}
-            </div>
-            <div className="card">
-              <span className="label">Net delta (what the vault is exposed to)</span>
+          </details>
+          <details className="card">
+            <summary>
+              <span className="label">Net delta: what the vault is exposed to</span>
+              <span className="mono small mu" style={{ marginLeft: "auto" }}>{Object.keys(deltas).length ? `${Object.keys(deltas).length} assets` : "flat"}</span>
+            </summary>
               {Object.keys(deltas).length === 0 && <span className="mu small">No open options: the vault is flat.</span>}
               {Object.entries(deltas).map(([a, d]) => (
                 <div key={a} className="kv"><span>{a}</span><span>{d >= 0 ? "Long" : "Short"} {num(Math.abs(d), Math.abs(d) < 1 ? 4 : 2)} {a}</span></div>
               ))}
               <span className="small mu">Selling puts leaves the vault long. The hedge aims to offset it.</span>
-            </div>
-          </div>
+          </details>
 
           <Hedge v={v} deltas={deltas} />
 
-          <div className="card">
-            <span className="label">Risk</span>
+          <details className="card">
+            <summary>
+              <span className="label">Risk limits</span>
+              <span className="mono small mu" style={{ marginLeft: "auto" }}>{v ? `${usd(v.reserved, 0)} reserved` : "—"}</span>
+            </summary>
             {v && (
               <>
                 <div className="kv"><span>Worst case reserved</span><span>{usd(v.reserved, 0)}</span></div>
                 <div className="kv"><span>Cap per series</span><span>{usd(v.seriesCap, 0)}</span></div>
-                <div className="kv"><span>Cap per market</span><span>{(onchainMarkets.data ?? []).map((m) => `${usd(m.cap, 0)} ${m.asset}`).join(" · ")}</span></div>
                 <div className="kv"><span>Cap for the vault</span><span>{pct(v.maxReserved, 0)} of balance</span></div>
                 <div className="kv"><span>Sales close before expiry</span><span>{Math.round(v.saleCutoffSecs / 60)} min</span></div>
                 <div className="kv"><span>Dispute window</span><span>{Math.round(v.disputeWindowSecs / 60)} min</span></div>
               </>
             )}
-            <span className="small mu">You trust the quote key and the oracle key to sign honest prices. LPs can lose money. Not audited.</span>
-          </div>
+          </details>
         </div>
         <div style={{ position: "sticky", top: 80 }}>
           <LpPanel v={v} />
@@ -104,43 +113,83 @@ export default function Vault() {
 }
 
 function Hedge({ v, deltas }) {
+  const fork = usePoll(() => api.fork(), 30_000);
   if (!v) return null;
-  if (!v.hedgeLive)
+  if (v.hedgeLive)
     return (
-      <div className="card" style={{ borderColor: "var(--info)" }}>
-        <div className="between">
-          <b className="h3">The hedge on Phoenix</b>
-          <span className="chip info">Coming to devnet</span>
-        </div>
-        <span className="mu">
-          Phoenix is not on devnet yet. The vault's hedge is tested end to end against Phoenix's mainnet programs: register, deposit, short, close and withdraw, and the keeper's full cycle. This is the position it would hold now:
-        </span>
-        <div className="tablewrap">
-          <table>
-            <thead><tr><th>Asset</th><th className="num">Net delta</th><th className="num">Target perp position</th></tr></thead>
-            <tbody>
-              {Object.entries(deltas).map(([a, d]) => (
-                <tr key={a}>
-                  <td>{a}</td>
-                  <td className="num">{d >= 0 ? "Long" : "Short"} {num(Math.abs(d), 4)}</td>
-                  <td className="num">{-d >= 0 ? "Long" : "Short"} {num(Math.abs(d), 4)} {a}-PERP</td>
-                </tr>
-              ))}
-              {Object.keys(deltas).length === 0 && <tr><td colSpan="3" className="mu">No open options, so no hedge.</td></tr>}
-            </tbody>
-          </table>
-        </div>
-        <span className="small mu">The keeper trades only when the gap is bigger than its band, tops up margin first, and unwinds over the settlement window.</span>
+      <div className="card">
+        <b className="h3">The live hedge on Phoenix</b>
+        <div className="kv"><span>Margin posted vs cap</span><span>{usd(v.hedgePosted, 0)} / {usd(v.nav * v.maxHedge, 0)}</span></div>
+        <span className="small mu">Positions are read from the vault's Phoenix account by the keeper.</span>
       </div>
     );
+  const f = fork.data;
+  const live = f && f.positions;
+  const ago = f?.at ? Math.max(0, Math.round(Date.now() / 1000 - f.at)) : null;
   return (
-    <div className="card">
-      <b className="h3">The live hedge on Phoenix</b>
-      <div className="kv"><span>Margin posted vs cap</span><span>{usd(v.hedgePosted, 0)} / {usd(v.nav * v.maxHedge, 0)}</span></div>
-      <span className="small mu">Positions are read from the vault's Phoenix account by the keeper.</span>
+    <div className="card" style={{ borderColor: "var(--info)" }}>
+      <div className="between">
+        <b className="h3">The hedge on Phoenix</b>
+        <span className="chip info">Phoenix demo fork</span>
+      </div>
+      <span className="mu">
+        Phoenix runs on mainnet only, so the keeper hedges this vault on a demo fork: a copy of Solana mainnet on our server, running Phoenix's real programs, with Phoenix's live prices and order books copied in from mainnet every minute. It is not the real Phoenix and no real funds move.
+      </span>
+      {live ? (
+        <>
+          <div className="tablewrap">
+            <table>
+              <thead><tr><th>Market</th><th className="num">Options delta</th><th className="num">Perp target</th><th className="num">Perp held</th><th className="num">Entry</th><th className="num">Mark</th><th className="num">PnL</th></tr></thead>
+              <tbody>
+                {f.positions.map((p) => (
+                  <tr key={p.symbol}>
+                    <td>{p.symbol}-PERP</td>
+                    <td className="num">{p.optionDelta >= 0 ? "Long" : "Short"} {num(Math.abs(p.optionDelta), 2)}</td>
+                    <td className="num">{side(p.target)}</td>
+                    <td className="num">{side(p.held)}</td>
+                    <td className="num">{p.entry ? price(p.entry) : "—"}</td>
+                    <td className="num">{p.mark ? price(p.mark) : "—"}</td>
+                    <td className="num" style={{ color: p.upnl >= 0 ? "var(--ac)" : "var(--neg)" }}>{usd(p.upnl, 2)}</td>
+                  </tr>
+                ))}
+                {f.positions.length === 0 && <tr><td colSpan="7" className="mu">No open options, so no hedge.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+          <div className="kv"><span>Collateral on the fork</span><span>{usd(f.collateral, 0)}</span></div>
+          {f.trades?.length > 0 && (
+            <details>
+              <summary><span className="small">Recent hedge trades ({f.trades.length})</span></summary>
+              {f.trades.slice(0, 8).map((t) => (
+                <div key={t.sig} className="kv small"><span>{new Date(t.at * 1000).toLocaleString()}</span><span className="mono">{t.side} {t.size} {t.symbol}-PERP near {price(t.mark)}</span></div>
+              ))}
+            </details>
+          )}
+          <span className="small mu">
+            Updated {ago === null ? "—" : ago < 90 ? `${ago}s ago` : `${Math.round(ago / 60)} min ago`}. Trader {short(f.trader)} on the fork. The keeper trades when the gap to target is bigger than its band (5% of the hedge).
+          </span>
+        </>
+      ) : (
+        <>
+          <span className="small mu">{fork.error ? "The fork is not reachable right now." : f?.summary ?? "Loading the fork…"} This is the position the keeper aims to hold:</span>
+          <div className="tablewrap">
+            <table>
+              <thead><tr><th>Asset</th><th className="num">Net delta</th><th className="num">Target perp position</th></tr></thead>
+              <tbody>
+                {Object.entries(deltas).map(([a, d]) => (
+                  <tr key={a}><td>{a}</td><td className="num">{d >= 0 ? "Long" : "Short"} {num(Math.abs(d), 4)}</td><td className="num">{side(-d)} {a}-PERP</td></tr>
+                ))}
+                {Object.keys(deltas).length === 0 && <tr><td colSpan="3" className="mu">No open options, so no hedge.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
     </div>
   );
 }
+
+const side = (x) => (!x ? "Flat" : `${x > 0 ? "Long" : "Short"} ${num(Math.abs(x), Math.abs(x) < 1 ? 4 : 2)}`);
 
 function LpPanel({ v }) {
   const wallet = useWallet();
@@ -213,7 +262,6 @@ function LpPanel({ v }) {
         <span className="label">Your position</span>
         <div className="kv"><span>Shares</span><span>{b ? num(b.shares, 2) : "—"}</span></div>
         <div className="kv"><span>Value</span><span>{b ? usd(myValue) : "—"}</span></div>
-        <span className="small mu">Returns are not guaranteed. The share price moves with premiums earned, payouts and hedge costs.</span>
       </div>
       {connect && <ConnectModal onClose={() => setConnect(false)} />}
     </div>

@@ -24,7 +24,7 @@ const KIND = { put: "Put", call: "Capped call" };
  * held     units of this series the user bought, `paid` their premium in total
  * wrote    { qty, collateral, premiumReceived } of this series the user wrote
  */
-export function TradePanel({ series, row, held = 0, paid = 0, wrote = null, initialTab = "buy", initialQty = 1, onDone, showPayoff = true }) {
+export function TradePanel({ series, row, held = 0, paid = 0, wrote = null, initialTab = "buy", initialQty = 1, onDone, showPayoff = true, hideTabs = false, toggle = null }) {
   const wallet = useWallet();
   const { marketOf, vault, toast, refreshAll } = useData();
   const now = useNow();
@@ -123,13 +123,14 @@ export function TradePanel({ series, row, held = 0, paid = 0, wrote = null, init
 
   return (
     <div className="card" style={{ padding: 0, gap: 0 }}>
-      <div className="tabs" role="tablist" aria-label="Trade">
+      {hideTabs && toggle && <div style={{ padding: "16px 20px 0" }}>{toggle}</div>}
+      {!hideTabs && <div className="tabs" role="tablist" aria-label="Trade">
         {TABS.map(([k, l]) => (
           <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}>
             {l}
           </button>
         ))}
-      </div>
+      </div>}
       <div className="col" style={{ padding: 20, gap: 14 }}>
         <div className="col" style={{ gap: 2 }}>
           <b>{name}</b>
@@ -283,7 +284,7 @@ export function TradePanel({ series, row, held = 0, paid = 0, wrote = null, init
                   cover: `Cover · pay ${total != null ? usd(total) : "…"}`,
                 }[tab]}
         </button>
-        {tab === "write" && <Link to="/earn" className="small">How writing works</Link>}
+        {tab === "write" && <Link to="/risk" className="small">Risks of writing</Link>}
       </div>
       {connect && <ConnectModal onClose={() => setConnect(false)} />}
       {gate && (

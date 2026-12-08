@@ -9,6 +9,10 @@ pub const BPS: u128 = 10_000;
 
 pub const KIND_PUT: u8 = 0;
 pub const KIND_CALL: u8 = 1; // always capped: payout per unit is min(S, cap) - K
+/// A covered call a holder writes to the vault against tokens they lock. It
+/// pays in those tokens, never in USDC: at settlement price S above strike K
+/// the vault takes qty * (S - K) / S of them, worth exactly the call's payout.
+pub const KIND_COVERED_CALL: u8 = 2;
 
 #[account]
 #[derive(InitSpace)]
@@ -119,6 +123,8 @@ impl Series {
         match self.kind {
             KIND_PUT => Ok(self.strike.saturating_sub(price)),
             KIND_CALL => Ok(price.min(self.cap).saturating_sub(self.strike)),
+            // Paid in the locked tokens (see claim_locked); nothing in USDC.
+            KIND_COVERED_CALL => Ok(0),
             _ => err!(OptionsError::BadSeries),
         }
     }
@@ -144,6 +150,45 @@ pub struct Written {
     pub collateral: u64,
     pub premium_received: u64,
     pub bump: u8,
+}
+
+/// The test token behind a market, and the two vault-owned token accounts
+/// for it: tokens locked by covered-call writers, and tokens the vault has
+/// received from settled covered calls.
+#[account]
+#[derive(InitSpace)]
+pub struct AssetMint {
+    pub vault: Pubkey,
+    pub asset: [u8; 8],
+    pub mint: Pubkey,
+    pub locked: Pubkey,
+    pub inventory: Pubkey,
+    pub bump: u8,
+    pub locked_bump: u8,
+    pub inventory_bump: u8,
+}
+
+/// A covered call a holder wrote to the vault: `qty` tokens locked until
+/// settlement, premium already paid.
+#[account]
+#[derive(InitSpace)]
+pub struct Locked {
+    pub writer: Pubkey,
+    pub series: Pubkey,
+    pub qty: u64,
+    pub premium_received: u64,
+    pub bump: u8,
+}
+
+/// Tokens a covered call owes the vault at `price`: qty * (price - strike) /
+/// price, rounded up (the writer owes), never more than what is locked.
+pub fn covered_owed(qty: u64, strike: u64, price: u64) -> Result<u64> {
+    if price <= strike {
+        return Ok(0);
+    }
+    let p = (qty as u128).checked_mul((price - strike) as u128).ok_or(error!(OptionsError::Overflow))?;
+    let owed = u64::try_from(p.div_ceil(price as u128)).map_err(|_| error!(OptionsError::Overflow))?;
+    Ok(owed.min(qty))
 }
 
 /// Exists only to make a quote nonce single-use: creating it twice fails.

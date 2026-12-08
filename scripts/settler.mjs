@@ -26,9 +26,11 @@ import { Connection, Keypair, PublicKey, Transaction, sendAndConfirmTransaction 
 import * as P from "../src/program/client.js";
 import { decide, toE6 } from "../src/settlement/settle.js";
 import { settleIxs, claimWrittenIx } from "../src/settlement/tx.js";
+import { getAssociatedTokenAddressSync } from "@solana/spl-token";
 import { CoinGecko, ATTRIBUTION } from "../src/clients/coingecko.js";
 import { Phoenix } from "../src/clients/phoenix.js";
-import { MARKETS } from "../src/markets.js";
+import { MARKETS, symbolOf } from "../src/markets.js";
+import { Prices } from "../src/prices.js";
 
 const args = Object.fromEntries(
   process.argv.slice(2).reduce((acc, a, i, all) => (a.startsWith("--") ? [...acc, [a.slice(2), all[i + 1]?.startsWith("--") || all[i + 1] === undefined ? "true" : all[i + 1]]] : acc), [])
@@ -39,6 +41,7 @@ const connection = new Connection(process.env.SOLANA_DEVNET_RPC_URL || "https://
 const vault = new PublicKey(deploy.vault);
 const cg = new CoinGecko();
 const phoenix = new Phoenix();
+const prices = new Prices({ cg, phoenix });
 
 function keypair(name, file) {
   const v = process.env[name];
@@ -59,7 +62,7 @@ const send = async (what, ixs) => {
 };
 // A public record of each settlement, for the app's settlement page (served by the pricer).
 const RECORDS = new URL("../deploy/settlements/", import.meta.url);
-function record(address, s, d, candles, reference, signature, dispute) {
+function record(address, s, d, candles, reference, signature, dispute, primarySource) {
   mkdirSync(RECORDS, { recursive: true });
   const r = {
     series: address.toBase58(),
@@ -72,8 +75,11 @@ function record(address, s, d, candles, reference, signature, dispute) {
     price: Number(toE6(d.average.price)) / 1e6,
     n: d.average.n,
     dropped: d.average.dropped,
+    // primarySource "coingecko": points are CoinGecko prices, checked against Phoenix's mark.
+    // primarySource "phoenix" (stocks): points are Phoenix's mark, checked against Phoenix's traded prices.
+    primarySource,
     coingecko: d.average.points.map((p) => ({ t: p.t, price: p.price, dropped: p.dropped })),
-    phoenix: { average: reference, points: candles.map((c) => ({ t: c.t, mark: c.mark })) },
+    phoenix: { average: reference, points: candles.map((c) => ({ t: c.t, mark: primarySource === "phoenix" ? c.close : c.mark })) },
     deviation: Math.abs(d.average.price / reference - 1),
     maxDeviation: 0.02,
     oracle: oracle.publicKey.toBase58(),
@@ -98,6 +104,16 @@ async function once() {
 
     if (s.settled) {
       // Writers' collateral, once the dispute window is over.
+      if (s.kind === "covered" && Number(s.writtenQty) > 0 && now >= Number(s.settledAt) + dispute) {
+        // Covered calls: owed tokens to the vault, the rest back to each writer.
+        const mint = P.decodeAssetMint((await connection.getAccountInfo(P.assetMintPda(vault, s.asset))).data).mint;
+        for (const l of await accounts("Locked", 8 + 32, address.toBase58())) {
+          const d = P.decodeLocked(l.account.data);
+          console.log(`  ${label}: returning writer ${d.writer.toBase58()}'s locked tokens`);
+          await send("claim_locked", [P.claimLocked({ caller: oracle.publicKey, writer: d.writer, usdcMint: new PublicKey(deploy.usdcMint), writerTokens: getAssociatedTokenAddressSync(mint, d.writer, true), key: s })]);
+        }
+        continue;
+      }
       if (Number(s.writtenQty) > 0 && now >= Number(s.settledAt) + dispute) {
         const written = await accounts("Written", 8 + 32, address.toBase58());
         for (const w of written) {
@@ -109,7 +125,8 @@ async function once() {
       }
       continue;
     }
-    const m = MARKETS[s.asset];
+    const sym = symbolOf(s.asset);
+    const m = sym ? MARKETS[sym] : null;
     let points = [];
     let reference = null;
     let candles = [];
@@ -120,17 +137,26 @@ async function once() {
     }
     if (pre.action === "skip") continue;
     if (!m) {
-      console.log(`  ${label}: HOLD - no CoinGecko id configured for ${s.asset}`);
-      attention.push({ series: address.toBase58(), label, reason: `no CoinGecko id configured for ${s.asset}` });
+      console.log(`  ${label}: HOLD - ${s.asset} is not a configured market`);
+      attention.push({ series: address.toBase58(), label, reason: `${s.asset} is not a configured market` });
       continue;
     }
     const w = pre.window;
-    points = await cg.rangePrices(m.coinGeckoId, w.start - 600, w.end + 600);
+    const primarySource = Prices.source(sym);
     try {
-      candles = (await phoenix.candles(m.phoenix, w.start, w.end)).filter((x) => x.t >= w.start && x.t < w.end);
-      if (candles.length >= 30) reference = candles.reduce((a, x) => a + x.mark, 0) / candles.length;
+      candles = (await phoenix.candles(m.phoenix, w.start - 600, w.end + 600)).filter((x) => x.t >= w.start - 600 && x.t < w.end + 600);
     } catch (e) {
-      console.log(`  ${label}: Phoenix candles unavailable (${e.message}); settling on CoinGecko alone is not allowed`);
+      console.log(`  ${label}: Phoenix candles unavailable (${e.message})`);
+    }
+    const inWindow = candles.filter((x) => x.t >= w.start && x.t < w.end);
+    if (primarySource === "coingecko") {
+      // CoinGecko (times the market's scale), checked against Phoenix's mark.
+      points = await prices.range(sym, w.start - 600, w.end + 600);
+      if (inWindow.length >= 30) reference = inWindow.reduce((a, x) => a + x.mark, 0) / inWindow.length;
+    } else {
+      // Stocks: Phoenix's mark, checked against Phoenix's traded prices (one venue).
+      points = candles.map((c) => ({ t: c.t, price: c.mark }));
+      if (inWindow.length >= 30) reference = inWindow.reduce((a, x) => a + x.close, 0) / inWindow.length;
     }
     const d = decide({ series: s, now, points, reference });
     if (d.action === "settle" && reference == null) {
@@ -144,10 +170,10 @@ async function once() {
       continue;
     }
     const price = d.average.price;
-    const per = s.kind === "put" ? Math.max(0, Number(s.strike) / 1e6 - price) : Math.max(0, Math.min(price, Number(s.cap) / 1e6) - Number(s.strike) / 1e6);
+    const per = s.kind === "covered" ? Math.max(0, price - Number(s.strike) / 1e6) : s.kind === "put" ? Math.max(0, Number(s.strike) / 1e6 - price) : Math.max(0, Math.min(price, Number(s.cap) / 1e6) - Number(s.strike) / 1e6);
     console.log(`  ${label}: settle at ${price.toFixed(4)} (${d.reason}; Phoenix mark ${reference.toFixed(4)}); pays ${per.toFixed(4)} per unit`);
     const sig = await send(`settle ${label}`, settleIxs({ usdcMint: deploy.usdcMint, series: s, priceE6: toE6(price), window: d.window, oracleSecret: oracle.secretKey, oraclePublic: oracle.publicKey, caller: oracle.publicKey }));
-    if (sig) (record(address, s, d, candles, reference, sig, dispute), settledNow++);
+    if (sig) (record(address, s, d, inWindow, reference, sig, dispute, primarySource), settledNow++);
   }
   console.log(`${new Date().toISOString()} ${series.length} series checked, ${waiting} not yet due.`);
   heartbeat("settler", { ok: true, sending: SEND, signer: oracle.publicKey.toBase58(), summary: `${series.length} series checked, ${waiting} not yet due${settledNow ? `, ${settledNow} settled` : ""}`, attention });

@@ -13,6 +13,8 @@
  *   GET  /history?asset=SOL&days=7  price history for charts
  *   GET  /settlement?series=<addr>  how a series settled (written by the settler)
  *   POST /faucet { wallet }         devnet only: test USDC and a little SOL for fees
+ *   GET  /tokens                    each market's test token mint (covered calls)
+ *   GET  /fork                      the Phoenix demo fork: hedge positions and trades
  *   GET  /status                    the background services' last heartbeats (admin page)
  *
  * Spot: CoinGecko (cached 15s). Vol: 30-day realised from CoinGecko daily
@@ -32,7 +34,8 @@ import * as P from "../src/program/client.js";
 import { quoteSeries, signedQuote } from "../src/pricer/pricer.js";
 import { CoinGecko, ATTRIBUTION } from "../src/clients/coingecko.js";
 import { realizedVol } from "../src/math/vol.js";
-import { MARKETS, market } from "../src/markets.js";
+import { MARKETS, market, symbolOf } from "../src/markets.js";
+import { Prices } from "../src/prices.js";
 
 const args = Object.fromEntries(process.argv.slice(2).reduce((acc, a, i, all) => (a.startsWith("--") ? [...acc, [a.slice(2), all[i + 1]]] : acc), []));
 const PORT = Number(args.port || process.env.PORT || 8787);
@@ -51,15 +54,19 @@ if (signer.publicKey.toBase58() !== deploy.quoteSigner) throw new Error(`QUOTE_S
 
 const cg = new CoinGecko();
 const phoenix = new Phoenix();
+const prices = new Prices({ cg, phoenix });
 const SETTLEMENTS = new URL("../deploy/settlements/", import.meta.url);
-// The faucet mints test USDC with the deployer key (devnet only, optional).
+// The faucet mints test USDC (devnet only, optional). It signs with the faucet
+// key (FAUCET_KEYPAIR or faucet.json: the test USDC's mint authority, holding a
+// little SOL), so a server needs no admin key; else with the deployer key.
 const faucetKey = (() => {
   if (!String(connection.rpcEndpoint).includes("devnet")) return null;
-  try {
-    return keypair("DEPLOYER_KEYPAIR", `${homedir()}/.config/torque-keys/deployer.json`);
-  } catch {
-    return null;
+  for (const [env, file] of [["FAUCET_KEYPAIR", "faucet.json"], ["DEPLOYER_KEYPAIR", "deployer.json"]]) {
+    try {
+      return keypair(env, `${homedir()}/.config/torque-keys/${file}`);
+    } catch {}
   }
+  return null;
 })();
 const lastFaucet = new Map();
 const cache = new Map();
@@ -70,8 +77,8 @@ async function cached(k, ms, f) {
   cache.set(k, { t: Date.now(), v });
   return v;
 }
-const spotOf = (asset) => cached(`spot:${asset}`, 15_000, async () => (await cg.simplePrice([market(asset).coinGeckoId]))[market(asset).coinGeckoId].usd);
-const volOf = (asset) => cached(`vol:${asset}`, 3_600_000, async () => Math.max(realizedVol((await cg.dailyPrices(market(asset).coinGeckoId, 31)).map((p) => p.price)), market(asset).volFloor));
+const spotOf = (asset) => cached(`spot:${asset}`, 15_000, () => prices.spot(asset));
+const volOf = (asset) => cached(`vol:${asset}`, 3_600_000, async () => Math.max(realizedVol((await prices.daily(asset, 31)).map((p) => p.price)), market(asset).volFloor));
 const vaultBook = () =>
   cached("vault", 10_000, async () => {
     const [info, bal] = await Promise.all([connection.getAccountInfo(vault), connection.getTokenAccountBalance(P.usdcVaultPda(vault))]);
@@ -98,51 +105,71 @@ function strikes(spot, band) {
   return out.filter((_, i, a) => a.length <= 11 || i % Math.ceil(a.length / 11) === 0);
 }
 
-async function chain(asset) {
-  const m = market(asset);
+/**
+ * Strikes for an expiry under a day away (the hourly demo expiries): a fine
+ * grid, about 0.5% of spot apart, within 3% of spot. With an hour left only
+ * strikes close to spot are worth anything, so the coarse weekly grid would
+ * leave nothing to lock or sell.
+ */
+function nearStrikes(spot) {
+  const target = spot * 0.005;
+  const p = 10 ** Math.floor(Math.log10(target));
+  const step = [5, 2.5, 2, 1].map((x) => x * p).find((x) => x <= target) ?? p;
+  const out = [];
+  for (let k = Math.ceil((spot * 0.97) / step) * step; k <= spot * 1.03; k += step) out.push(Number(k.toFixed(6)));
+  return out;
+}
+
+async function chain(name) {
+  const m = market(name);
+  const asset = m.symbol;
   const [spot, vol, book] = await Promise.all([spotOf(asset), volOf(asset), vaultBook()]);
   const now = Math.floor(Date.now() / 1000);
   const rows = [];
   for (const expiry of expiries(now).filter((e) => e - book.saleCutoffSecs > now)) {
-    for (const strike of strikes(spot, m.strikeBand)) {
+    for (const strike of expiry - now < 86_400 ? nearStrikes(spot) : strikes(spot, m.strikeBand)) {
       const put = quoteSeries({ series: { kind: "put", strike, cap: 0, expiry }, spot, vol, now, book });
       const cap = Number((strike * m.callCap).toFixed(6));
       const call = quoteSeries({ series: { kind: "call", strike, cap, expiry }, spot, vol, now, book });
       rows.push({ expiry, strike, put: { bid: put.bid, ask: put.ask, delta: put.delta }, call: { cap, bid: call.bid, ask: call.ask, delta: call.delta } });
     }
   }
-  return { asset, spot, vol, utilisation: book.utilisation, paused: book.paused, rows, source: ATTRIBUTION };
+  return { asset, spot, vol, utilisation: book.utilisation, paused: book.paused, rows, priceSource: Prices.source(asset), source: ATTRIBUTION };
 }
 
 async function markets() {
-  const ids = Object.values(MARKETS).map((m) => m.coinGeckoId);
-  const [prices, stats] = await Promise.all([
-    cached("prices", 15_000, () => cg.simplePrice(ids)),
+  const assets = Object.keys(MARKETS);
+  const [spots, stats] = await Promise.all([
+    cached("spots", 15_000, () => prices.spots(assets)),
     cached("phoenix:stats", 30_000, () => phoenix.stats().catch(() => [])),
   ]);
-  return Promise.all(
-    Object.entries(MARKETS).map(async ([asset, m]) => {
-      const p = prices[m.coinGeckoId] ?? {};
+  const rows = await Promise.all(
+    assets.map(async (asset) => {
+      const m = MARKETS[asset];
       const st = stats.find((x) => x.symbol === m.phoenix);
       return {
         asset,
+        name: m.name,
+        group: m.group,
+        source: Prices.source(asset),
         coinGeckoId: m.coinGeckoId,
-        spot: p.usd,
-        change24h: p.usd_24h_change,
-        vol: await volOf(asset),
+        spot: spots[asset]?.usd ?? null,
+        change24h: spots[asset]?.change24h ?? null,
+        vol: await volOf(asset).catch(() => null),
         strikeBand: m.strikeBand,
-        phoenix: st ? { symbol: st.symbol, mark: st.mark_price, funding8hPct: st.eight_hour_funding_rate, openInterest: st.open_interest } : null,
+        phoenix: st ? { symbol: st.symbol, mark: st.mark_price, funding8hPct: st.eight_hour_funding_rate, openInterest: st.open_interest, dayVolumeUsd: st.day_volume_usd } : null,
       };
     })
-  ).then((rows) => ({ markets: rows, source: ATTRIBUTION }));
+  );
+  return { markets: rows, source: ATTRIBUTION };
 }
 
 function history(asset, days) {
   const d = [1, 7, 30].includes(days) ? days : 7;
-  const id = market(asset).coinGeckoId;
-  return cached(`hist:${asset}:${d}`, d === 1 ? 120_000 : 900_000, async () => {
+  const a = market(asset).symbol;
+  return cached(`hist:${a}:${d}`, d === 1 ? 120_000 : 900_000, async () => {
     const now = Math.floor(Date.now() / 1000);
-    return { asset, days: d, points: await cg.rangePrices(id, now - d * 86_400, now), source: ATTRIBUTION };
+    return { asset: a, days: d, points: await prices.range(a, now - d * 86_400, now), source: ATTRIBUTION };
   });
 }
 
@@ -153,7 +180,24 @@ function settlement(series) {
   return JSON.parse(readFileSync(f, "utf8"));
 }
 
-async function faucet({ wallet }) {
+/** Each market's test token (for covered calls), read from the vault's links. */
+async function tokenMints(assets) {
+  const infos = await connection.getMultipleAccountsInfo(assets.map((a) => P.assetMintPda(vault, a)));
+  const out = {};
+  infos.forEach((info, i) => {
+    if (info) out[assets[i]] = P.decodeAssetMint(info.data).mint;
+  });
+  return out;
+}
+
+/** About $5,000 of a token at today's price, to two significant figures. */
+const tokenGrant = (spot) => {
+  const units = 5000 / spot;
+  const p = 10 ** (Math.floor(Math.log10(units)) - 1);
+  return BigInt(Math.max(1, Math.round((Math.round(units / p) * p) * 1e6)));
+};
+
+async function faucet({ wallet, asset }) {
   if (!faucetKey) throw new RangeError("the faucet is off");
   const to = new PublicKey(wallet);
   const k = to.toBase58();
@@ -161,11 +205,26 @@ async function faucet({ wallet }) {
   lastFaucet.set(k, Date.now());
   const mint = new PublicKey(deploy.usdcMint);
   const sigs = [];
-  if ((await connection.getBalance(to)) < 10_000_000)
-    sigs.push(await sendAndConfirmTransaction(connection, new Transaction().add(SystemProgram.transfer({ fromPubkey: faucetKey.publicKey, toPubkey: to, lamports: 20_000_000 })), [faucetKey]));
+  if ((await connection.getBalance(to)) < 50_000_000)
+    sigs.push(await sendAndConfirmTransaction(connection, new Transaction().add(SystemProgram.transfer({ fromPubkey: faucetKey.publicKey, toPubkey: to, lamports: 50_000_000 })), [faucetKey]));
   const ata = await getOrCreateAssociatedTokenAccount(connection, faucetKey, mint, to);
   sigs.push(await mintTo(connection, faucetKey, mint, ata.address, faucetKey, 1_000_000_000n));
-  return { ok: true, usdc: 1000, signatures: sigs };
+  // Test tokens to lock for covered calls: BTC, SOL, ETH, plus the market asked for.
+  const want = [...new Set(["BTC", "SOL", "ETH", ...(asset && symbolOf(asset) ? [symbolOf(asset)] : [])])];
+  const mints = await tokenMints(want).catch(() => ({}));
+  const tokens = {};
+  for (const a of Object.keys(mints)) {
+    try {
+      const spot = await spotOf(a);
+      const amount = tokenGrant(spot);
+      const t = await getOrCreateAssociatedTokenAccount(connection, faucetKey, mints[a], to);
+      sigs.push(await mintTo(connection, faucetKey, mints[a], t.address, faucetKey, amount));
+      tokens[a] = Number(amount) / 1e6;
+    } catch (e) {
+      console.error(`faucet: ${a} token not sent: ${e.message}`);
+    }
+  }
+  return { ok: true, usdc: 1000, tokens, signatures: sigs };
 }
 
 const body = async (req) => {
@@ -176,8 +235,8 @@ const body = async (req) => {
 
 async function quote(body) {
   const { side, trader, key, qty, slippage } = body;
-  const asset = String(key?.asset || "").toUpperCase();
-  if (!MARKETS[asset]) throw new RangeError(`unknown asset ${key?.asset}`);
+  const asset = symbolOf(key?.asset || "");
+  if (!asset) throw new RangeError(`unknown asset ${key?.asset}`);
   const [spot, vol, book] = await Promise.all([spotOf(asset), volOf(asset), vaultBook()]);
   if (book.paused) throw new RangeError("the vault is paused");
   const q = signedQuote({
@@ -214,6 +273,8 @@ http
       if (url.pathname === "/markets") return send(res, 200, await markets());
       if (url.pathname === "/history") return send(res, 200, await history(url.searchParams.get("asset") || "SOL", Number(url.searchParams.get("days") || 7)));
       if (url.pathname === "/settlement") return send(res, 200, settlement(url.searchParams.get("series")));
+      if (url.pathname === "/tokens") return send(res, 200, Object.fromEntries(Object.entries(await cached("tokens", 300_000, () => tokenMints(Object.keys(MARKETS)))).map(([a, m]) => [a, m.toBase58()])));
+      if (url.pathname === "/fork") return send(res, 200, readStatuses().find((x) => x.name === "fork") ?? { ok: false, summary: "the fork keeper has not reported yet" });
       if (url.pathname === "/status") return send(res, 200, { now: Math.floor(Date.now() / 1000), services: [{ name: "pricer", at: Math.floor(Date.now() / 1000), ok: true, signer: deploy.quoteSigner, summary: `quoting, faucet ${faucetKey ? "on" : "off"}`, attention: [] }, ...readStatuses()] });
       if (url.pathname === "/faucet" && req.method === "POST") return send(res, 200, await faucet(await body(req)));
       send(res, 404, { error: "not found" });

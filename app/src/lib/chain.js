@@ -1,6 +1,6 @@
 /** Reads the vault, markets, series and the user's positions from devnet. */
 import { Connection, PublicKey } from "@solana/web3.js";
-import { getAssociatedTokenAddressSync } from "@solana/spl-token";
+import { getAssociatedTokenAddressSync, TOKEN_PROGRAM_ID as TOKEN_PROGRAM } from "@solana/spl-token";
 import bs58 from "bs58";
 import * as P from "../../../src/program/client.js";
 import { RPC_URL, DEPLOY } from "./config.js";
@@ -100,12 +100,59 @@ export async function readPortfolio(owner) {
       return { address: pubkey.toBase58(), series: bySeries.get(w.series.toBase58()), qty: n6(w.qty), collateral: n6(w.collateral), premiumReceived: n6(w.premiumReceived) };
     })
     .filter((w) => w.series);
-  return { bought, written: wrote };
+  const lockedRaw = await programAccounts("Locked", [at(8, owner)]).catch(() => []);
+  const locked = lockedRaw
+    .map(({ pubkey, account }) => {
+      const l = P.decodeLocked(account.data);
+      return { address: pubkey.toBase58(), series: bySeries.get(l.series.toBase58()), qty: n6(l.qty), premiumReceived: n6(l.premiumReceived) };
+    })
+    .filter((l) => l.series);
+  return { bought, written: wrote, locked };
+}
+
+/** A market's test token (for covered calls), or null if it has none yet. */
+const mintCache = new Map();
+export async function assetMint(asset) {
+  if (mintCache.has(asset)) return mintCache.get(asset);
+  const info = await connection.getAccountInfo(P.assetMintPda(vault, asset));
+  const mint = info ? P.decodeAssetMint(info.data).mint : null;
+  if (mint) mintCache.set(asset, mint);
+  return mint;
+}
+
+/** Tokens of `mint` the owner holds (6 decimals). */
+export const tokenBalanceOf = (owner, mint) => tokenBalance(ata(owner, mint));
+
+/** Every market's test token, as mint -> asset (read once from the vault's AssetMint accounts). */
+let tokenMints = null;
+async function testTokenMints() {
+  if (tokenMints) return tokenMints;
+  const list = await connection.getProgramAccounts(P.PROGRAM_ID, { filters: byDisc("AssetMint", [{ memcmp: { offset: 8, bytes: vault.toBase58() } }]) });
+  const map = new Map(list.map((x) => P.decodeAssetMint(x.account.data)).map((d) => [d.mint.toBase58(), d.asset]));
+  if (map.size) tokenMints = map;
+  return map;
+}
+
+/** Test tokens the owner holds, { BTC: 0.05, ... }, largest first. */
+async function readTestTokens(owner) {
+  try {
+    const [mints, { value }] = await Promise.all([testTokenMints(), connection.getParsedTokenAccountsByOwner(owner, { programId: TOKEN_PROGRAM })]);
+    const out = {};
+    for (const a of value) {
+      const info = a.account.data.parsed?.info;
+      const asset = info && mints.get(info.mint);
+      const n = Number(info?.tokenAmount?.uiAmount ?? 0);
+      if (asset && n > 0) out[asset] = (out[asset] ?? 0) + n;
+    }
+    return out;
+  } catch {
+    return {};
+  }
 }
 
 export async function readBalances(owner) {
-  const [sol, usdc, shares] = await Promise.all([connection.getBalance(owner), tokenBalance(ata(owner)), tokenBalance(ata(owner, shareMint))]);
-  return { sol: sol / 1e9, usdc, shares };
+  const [sol, usdc, shares, tokens] = await Promise.all([connection.getBalance(owner), tokenBalance(ata(owner)), tokenBalance(ata(owner, shareMint)), readTestTokens(owner)]);
+  return { sol: sol / 1e9, usdc, shares, tokens };
 }
 
 /** Recent signatures touching an account (for "Tx ↗" links). */

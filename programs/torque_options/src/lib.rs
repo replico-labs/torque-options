@@ -654,6 +654,195 @@ pub mod torque_options {
         }
         Ok(())
     }
+
+    /// Links a market to its token for covered calls, and creates the vault's
+    /// two token accounts for it (locked tokens, and tokens received).
+    pub fn set_asset_mint(ctx: Context<SetAssetMint>, asset: [u8; 8]) -> Result<()> {
+        let a = &mut ctx.accounts.asset_mint;
+        a.vault = ctx.accounts.vault.key();
+        a.asset = asset;
+        a.mint = ctx.accounts.mint.key();
+        a.locked = ctx.accounts.locked.key();
+        a.inventory = ctx.accounts.inventory.key();
+        a.bump = ctx.bumps.asset_mint;
+        a.locked_bump = ctx.bumps.locked;
+        a.inventory_bump = ctx.bumps.inventory;
+        Ok(())
+    }
+
+    /// Lock tokens and write a covered call to the vault at a signed premium,
+    /// paid now in USDC. The locked tokens are the whole collateral: the call
+    /// is settled in them, so the vault takes no USDC risk on it.
+    pub fn lock_and_write(ctx: Context<LockAndWrite>, key: SeriesKey, quote: Quote) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        let vault = &ctx.accounts.vault;
+        require!(!vault.paused, OptionsError::Paused);
+        require!(ctx.accounts.market.enabled, OptionsError::MarketClosed);
+        require!(key.kind == KIND_COVERED_CALL && key.cap == 0 && key.strike > 0, OptionsError::BadSeries);
+        require!(now < key.expiry.saturating_sub(vault.sale_cutoff_secs), OptionsError::SalesClosed);
+        require!(now <= quote.valid_until, OptionsError::QuoteExpired);
+        require!(quote.qty > 0 && quote.amount > 0, OptionsError::ZeroAmount);
+        require!(quote.amount >= quote.limit, OptionsError::Slippage);
+
+        let msg = quote_message(TAG_LOCK, &vault.key(), &ctx.accounts.writer.key(), &key.asset, key.kind, key.strike, key.cap, key.expiry, quote.qty, quote.amount, quote.valid_until, quote.nonce);
+        verify_previous_ed25519(&ctx.accounts.ix_sysvar, &vault.quote_signer, &msg)?;
+
+        // A call struck above spot is worth less than the strike; the quote is
+        // signed, this is a backstop. Paid only from USDC no buyer is owed.
+        require!(quote.amount <= usdc(quote.qty, key.strike, false)?, OptionsError::PriceOutOfBounds);
+        require!(quote.amount <= vault.free(ctx.accounts.usdc_vault.amount), OptionsError::InsufficientLiquidity);
+
+        let series = &mut ctx.accounts.series;
+        if series.vault == Pubkey::default() {
+            series.vault = vault.key();
+            series.asset = key.asset;
+            series.kind = key.kind;
+            series.strike = key.strike;
+            series.cap = key.cap;
+            series.expiry = key.expiry;
+            series.bump = ctx.bumps.series;
+        }
+        require!(!series.settled, OptionsError::AlreadySettled);
+        series.written_qty = series.written_qty.checked_add(quote.qty).ok_or(error!(OptionsError::Overflow))?;
+
+        let l = &mut ctx.accounts.locked_position;
+        if l.writer == Pubkey::default() {
+            l.writer = ctx.accounts.writer.key();
+            l.series = series.key();
+            l.bump = ctx.bumps.locked_position;
+        }
+        l.qty = l.qty.checked_add(quote.qty).ok_or(error!(OptionsError::Overflow))?;
+        l.premium_received = l.premium_received.checked_add(quote.amount).ok_or(error!(OptionsError::Overflow))?;
+
+        token::transfer(
+            CpiContext::new(
+                ctx.accounts.token_program.to_account_info(),
+                Transfer { from: ctx.accounts.writer_tokens.to_account_info(), to: ctx.accounts.locked.to_account_info(), authority: ctx.accounts.writer.to_account_info() },
+            ),
+            quote.qty,
+        )?;
+        let mint_key = vault.usdc_mint;
+        let seeds: &[&[u8]] = &[b"vault", mint_key.as_ref(), &[vault.bump]];
+        token::transfer(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.to_account_info(),
+                Transfer { from: ctx.accounts.usdc_vault.to_account_info(), to: ctx.accounts.writer_usdc.to_account_info(), authority: ctx.accounts.vault.to_account_info() },
+                &[seeds],
+            ),
+            quote.amount,
+        )
+    }
+
+    /// After settlement and the dispute window: the tokens the covered call
+    /// owes go to the vault, the rest back to the writer. Anyone can call it;
+    /// tokens only ever go to the vault and to the writer's own account.
+    pub fn claim_locked(ctx: Context<ClaimLocked>) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        let vault = &ctx.accounts.vault;
+        let series = &mut ctx.accounts.series;
+        require!(series.kind == KIND_COVERED_CALL, OptionsError::BadSeries);
+        require!(series.settled, OptionsError::NotSettled);
+        require!(now >= series.settled_at.saturating_add(vault.dispute_window_secs), OptionsError::DisputeWindow);
+
+        let l = &ctx.accounts.locked_position;
+        let owed = covered_owed(l.qty, series.strike, series.settle_price)?;
+        let back = l.qty - owed;
+        series.written_qty -= l.qty;
+
+        let mint_key = vault.usdc_mint;
+        let seeds: &[&[u8]] = &[b"vault", mint_key.as_ref(), &[vault.bump]];
+        let tp = ctx.accounts.token_program.to_account_info();
+        let from = ctx.accounts.locked.to_account_info();
+        let authority = ctx.accounts.vault.to_account_info();
+        for (to, amount) in [(ctx.accounts.inventory.to_account_info(), owed), (ctx.accounts.writer_tokens.to_account_info(), back)] {
+            if amount > 0 {
+                token::transfer(CpiContext::new_with_signer(tp.clone(), Transfer { from: from.clone(), to, authority: authority.clone() }, &[seeds]), amount)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Accounts)]
+#[instruction(asset: [u8; 8])]
+pub struct SetAssetMint<'info> {
+    #[account(mut)]
+    pub admin: Signer<'info>,
+    #[account(has_one = admin)]
+    pub vault: Box<Account<'info, Vault>>,
+    #[account(has_one = vault, seeds = [b"market", vault.key().as_ref(), &asset], bump = market.bump)]
+    pub market: Box<Account<'info, Market>>,
+    pub mint: Box<Account<'info, Mint>>,
+    #[account(init, payer = admin, space = 8 + AssetMint::INIT_SPACE, seeds = [b"asset_mint", vault.key().as_ref(), &asset], bump)]
+    pub asset_mint: Box<Account<'info, AssetMint>>,
+    #[account(init, payer = admin, token::mint = mint, token::authority = vault, seeds = [b"locked", vault.key().as_ref(), &asset], bump)]
+    pub locked: Box<Account<'info, TokenAccount>>,
+    #[account(init, payer = admin, token::mint = mint, token::authority = vault, seeds = [b"inventory", vault.key().as_ref(), &asset], bump)]
+    pub inventory: Box<Account<'info, TokenAccount>>,
+    pub token_program: Program<'info, Token>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+#[instruction(key: SeriesKey, quote: Quote)]
+pub struct LockAndWrite<'info> {
+    #[account(mut)]
+    pub writer: Signer<'info>,
+    #[account(has_one = usdc_vault)]
+    pub vault: Box<Account<'info, Vault>>,
+    #[account(has_one = vault, seeds = [b"market", vault.key().as_ref(), &key.asset], bump = market.bump)]
+    pub market: Box<Account<'info, Market>>,
+    #[account(has_one = vault, has_one = locked, seeds = [b"asset_mint", vault.key().as_ref(), &key.asset], bump = asset_mint.bump)]
+    pub asset_mint: Box<Account<'info, AssetMint>>,
+    #[account(
+        init_if_needed, payer = writer, space = 8 + Series::INIT_SPACE,
+        seeds = [b"series", vault.key().as_ref(), &key.asset, &[key.kind], &key.strike.to_le_bytes(), &key.cap.to_le_bytes(), &key.expiry.to_le_bytes()],
+        bump
+    )]
+    pub series: Box<Account<'info, Series>>,
+    #[account(
+        init_if_needed, payer = writer, space = 8 + Locked::INIT_SPACE,
+        seeds = [b"locked_pos", series.key().as_ref(), writer.key().as_ref()],
+        bump
+    )]
+    pub locked_position: Box<Account<'info, Locked>>,
+    #[account(init, payer = writer, space = 8 + NonceUsed::INIT_SPACE, seeds = [b"nonce", vault.key().as_ref(), &quote.nonce.to_le_bytes()], bump)]
+    pub nonce: Box<Account<'info, NonceUsed>>,
+    #[account(mut, token::mint = asset_mint.mint, token::authority = writer)]
+    pub writer_tokens: Box<Account<'info, TokenAccount>>,
+    #[account(mut, token::mint = vault.usdc_mint, token::authority = writer)]
+    pub writer_usdc: Box<Account<'info, TokenAccount>>,
+    #[account(mut)]
+    pub locked: Box<Account<'info, TokenAccount>>,
+    #[account(mut)]
+    pub usdc_vault: Box<Account<'info, TokenAccount>>,
+    /// CHECK: the instructions sysvar, checked by address.
+    #[account(address = IX_SYSVAR_ID)]
+    pub ix_sysvar: AccountInfo<'info>,
+    pub token_program: Program<'info, Token>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct ClaimLocked<'info> {
+    pub caller: Signer<'info>,
+    /// CHECK: the writer on record; receives the closed account's rent.
+    #[account(mut)]
+    pub writer: UncheckedAccount<'info>,
+    pub vault: Box<Account<'info, Vault>>,
+    #[account(mut, has_one = vault)]
+    pub series: Box<Account<'info, Series>>,
+    #[account(has_one = vault, has_one = locked, has_one = inventory, seeds = [b"asset_mint", vault.key().as_ref(), &series.asset], bump = asset_mint.bump)]
+    pub asset_mint: Box<Account<'info, AssetMint>>,
+    #[account(mut, close = writer, has_one = writer, has_one = series, seeds = [b"locked_pos", series.key().as_ref(), writer.key().as_ref()], bump = locked_position.bump)]
+    pub locked_position: Box<Account<'info, Locked>>,
+    #[account(mut, token::mint = asset_mint.mint, token::authority = writer)]
+    pub writer_tokens: Box<Account<'info, TokenAccount>>,
+    #[account(mut)]
+    pub locked: Box<Account<'info, TokenAccount>>,
+    #[account(mut)]
+    pub inventory: Box<Account<'info, TokenAccount>>,
+    pub token_program: Program<'info, Token>,
 }
 
 #[derive(Accounts)]

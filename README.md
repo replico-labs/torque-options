@@ -1,62 +1,124 @@
-# Torque: options to hedge anything listed on Solana
+# Torque Markets
 
-**Protect what you hold without selling it, or get paid to take the other side.**
+**Options on anything listed on Solana (tokens, stocks, commodities): protect what you hold without selling it, or lock your tokens and earn yield now.**
 
-Torque sells and buys simple options, puts and capped calls, on assets traded on Solana: native coins like SOL, long-tail tokens, tokenized stocks and commodities. Everything settles in USDC. The vault behind it hedges its own risk on [Phoenix](https://phoenix.trade) perps, so liquidity providers earn premiums without betting on the price.
+**Live app: [torquemarkets.xyz](https://torquemarkets.xyz)** (Solana devnet, test money only)
 
-> **Status:** hackathon build. Live on Solana devnet with SOL, BTC and ETH markets and live CoinGecko prices. The vault's Phoenix hedge is tested against Phoenix's real programs; it goes live on devnet when Phoenix is deployed there.
+> **Status:** hackathon build, not audited. Live on Solana devnet with 23 markets (crypto, meme coins, US stocks and gold), live CoinGecko prices and a live hedge on Phoenix's real programs (on a hosted mainnet fork, explained below).
 
 ---
 
-## The idea in one minute
+## What is Torque?
 
-Say you hold 100 SOL at $69 and worry about a drop next week. Today you can:
-- **sell**, and give up any upside;
-- **short a perp**, which needs margin, pays funding and can be liquidated in a sharp move.
+Torque is an options protocol for assets traded on Solana: native coins like SOL, long-tail and meme tokens, gold, and tokenized US stocks. It runs across 23 markets.
 
-With Torque you **buy a put**. It's insurance: pay a small premium now, and if SOL ends the week below your strike, you're paid the difference in USDC. Your SOL never moves.
+**Large holders** (treasuries, prop AMMs, market makers) buy puts to protect a position without selling it. The premium is their worst case: no margin, no liquidation, and their tokens never move.
 
-Someone has to sell that insurance. Torque has two kinds of sellers:
-- **writers:** individuals who choose a specific option to sell;
-- **the vault:** a pool funded by liquidity providers (LPs), which sells to anyone and hedges itself.
+**Retail holders who want yield** use Lock & earn. They lock tokens, pick a price they'd be happy to sell above, and are paid USDC up front. If the price ends below theirs, everything comes back. If it ends above, they keep everything up to their price.
+
+**Traders** can buy options, or write (sell) them against USDC collateral and get paid the moment they write.
+
+**Liquidity providers (LPs)** deposit USDC into a shared vault that takes the other side of every trade, and earn the premiums. The program reserves the worst case of every option sold, so the vault can never owe more than it holds.
+
+**The vault hedges itself on Phoenix perps.** A keeper keeps it neutral to price direction, so LPs earn the seller's edge rather than betting on the market. Prices come from CoinGecko data through signed quotes. Settlement uses an average price around expiry, followed by a dispute window.
+
+**What's live today:** the program, a web app and 23 markets on Solana devnet. The vault's hedge trades Phoenix's real programs on a hosted mainnet fork that copies Phoenix's live order books every minute.
+
+## The problem it solves
+
+About $70 billion of assets sit on Solana (our estimate, Dec 2026), but a holder who wants to earn on them or protect them from a drop has two bad choices:
+
+- **Sell**, and give up the upside.
+- **Short a perp**, which needs margin, pays funding every hour, and can be liquidated in one sharp move.
+
+For long-tail tokens, tokenized stocks and gold there's no options market at all, and for many of these assets selling into a rise is the only way to earn anything. Torque gives holders a third choice: options that are simple, fully collateralised and settled in USDC.
+
+## A quick example: Lock & earn
+
+You hold 10 SOL. You lock them in Torque and choose to sell above $68. You're paid USDC right away. At expiry:
+
+| SOL ends at | You get back | Worth |
+|---|---|---|
+| $68 or below | all 10 SOL | whatever 10 SOL is worth |
+| $74.80 | 9.09 SOL | $680 |
+| $90.00 | 7.56 SOL | $680 |
+
+Above your price you always end with what you agreed to sell at, $680, **plus** the USDC you were paid. The vault takes only the share of your tokens worth the gain above your price.
+
+This ran for real on devnet: on 8 Dec 2026 a 1 SOL lock above $59.50 settled at $59.81, and the program automatically returned 0.994897 SOL to the wallet.
+
+## Try it (about 2 minutes)
+
+1. Open **[torquemarkets.xyz](https://torquemarkets.xyz)**, switch your wallet (Phantom, Solflare or Backpack) to **devnet**, and connect.
+2. Wallet menu → **Get test USDC and tokens**: devnet SOL for fees, 1,000 test USDC, and test BTC, SOL and ETH.
+3. **Markets** → pick an asset. At the top, choose **Call** or **Put**:
+   - **Call → Lock & earn:** lock test tokens, pick a price to sell above, get USDC now.
+   - **Call or Put → Buy:** buy an option. Your worst case is what you pay.
+   - **Call or Put → Sell:** write an option against USDC and get paid up front.
+   - Inside the trade panel, **Open** starts a position and **Close** ends one (sell back, cover, or see your locks).
+4. **Portfolio:** your options, writes and locked tokens. After expiry, claim payouts here.
+5. **Vault:** deposit USDC as an LP, and watch the vault's live hedge on Phoenix.
+
+Hourly expiries (+1h, +2h, +4h) are listed so you can see a full cycle, from trade to settlement and payout, in one sitting.
+
+## Words used in this README
+
+| Word | Meaning |
+|---|---|
+| **Option** | A contract that pays out depending on an asset's price at a set date (the **expiry**). |
+| **Put** | Pays you if the price ends **below** a set price (the **strike**). Works like insurance against a drop. |
+| **Capped call** | Pays you if the price ends **above** the strike, up to a maximum (the **cap**). |
+| **Premium** | The price of an option, paid up front. For a buyer it's the most they can lose. |
+| **Write** | To sell an option: you're paid the premium now and lock collateral to cover what you might owe. |
+| **Cover** | To buy back an option you wrote, ending your obligation early. |
+| **LP** | Liquidity provider: someone who deposits USDC into the vault and earns its premiums. |
+| **Perp** | A perpetual future: a leveraged bet on price with no expiry. Torque's vault uses them on Phoenix to hedge. |
+| **Hedge / delta-neutral** | Taking an offsetting position so that price moves up or down don't change the vault's value. |
+| **Settlement** | Fixing the final price at expiry and paying everyone out. |
+
+## Who it's for
+
+### Holders who want protection: buy a put
+- **Know your worst case up front.** The premium is the most you can lose, with no margin calls and no liquidation.
+- **Keep your asset**, including its upside and anything you earn with it (staking, lending).
+- **Any listed asset:** a long-tail token, a tokenized stock or gold, not just SOL and BTC.
+
+### Holders who want yield: Lock & earn
+- **Lock tokens you hold** and pick a price to sell above. You're paid USDC immediately.
+- **Ends at or below your price:** all your tokens come back.
+- **Ends above:** you keep everything up to your price. The vault takes only `qty × (price − strike) / price` tokens, rounded up.
+- **Nothing to liquidate:** the tokens themselves are the collateral, held by the program until settlement and then returned automatically.
+
+### Traders: buy and sell options
+- **Buy** calls or puts for upside or protection, and sell them back before expiry.
+- **Write** options and get paid the premium the moment you write. They're fully collateralised, with no margin: a put is backed by the strike in USDC, a capped call by the cap minus the strike. Your collateral sits in escrow, separate from LP funds.
+- **Built-in stop-loss:** buy back (cover) what you wrote any time before expiry.
+
+### LPs: earn the premiums
+- **Deposit USDC, get vault shares.** The vault takes the other side of trades, and premiums flow into the pool.
+- **Hedged automatically.** A keeper trades Phoenix perps so the vault isn't betting on price direction.
+- **Losses are bounded by design:** the worst case of every option sold is always reserved; exposure is capped per option, per market and for the whole vault; hedge margin is capped as a share of the pool.
 
 ```mermaid
 flowchart LR
-    B["Buyers<br/>want protection"] -- pay premium --> V
-    V -- pay out if the price moves against them --> B
-    W["Writers<br/>want yield"] -- "sell options, lock collateral" --> V
+    B["Buyers<br/>want protection or upside"] -- pay premium --> V
+    V -- pay out if the option finishes in the money --> B
+    W["Writers and Lock & earn<br/>want yield"] -- "sell options, lock collateral" --> V
     V -- pay premium --> W
     L["LPs<br/>want yield"] -- deposit USDC --> V
     V -- "premiums, net of payouts" --> L
     V["Torque vault"] -- "hedges its own risk" --> P["Phoenix perps"]
 ```
 
-## Why it matters to each side
+## Business model
 
-### Buyers: protection without selling
-- **Know your worst case up front.** The premium is the most you can lose, with no margin calls and no liquidation.
-- **Keep your asset**, including its upside and anything you earn with it (staking, lending).
-- **Any listed asset:** a long-tail token, a tokenized stock or gold, not just SOL and BTC.
-- **A matching perp hedge, if you want one.** Torque shows the Phoenix perp trade that offsets your option's price sensitivity (its *delta*), its cost and its liquidation price.
+- **Spread:** the vault sells options slightly above fair value and buys slightly below. That edge, after hedging costs, goes to LPs.
+- **Protocol fee (planned for mainnet):** 0.5% of every premium, to the Torque treasury.
+- **Withdrawal fee (planned for mainnet):** 1% of LP withdrawals, to the Torque treasury.
 
-### Writers: yield on capital you already have
-- **Get paid the premium up front**, the moment you write.
-- **Fully collateralised, no margin:**
-  - A put is backed by the strike in USDC.
-  - A capped call is backed by the cap minus the strike, its maximum payout.
-  - Your collateral sits in escrow, separate from LP funds.
-- **A built-in stop-loss.** If the market moves against you, buy the option back (*cover*) any time before expiry, all or part. You can close the matching share of your Phoenix perp hedge at the same moment.
-- **What's at risk:** if the option ends in the money, part or all of your collateral pays the buyer. The premium is your pay for taking that risk.
+Neither fee is charged on devnet today.
 
-### LPs: earn the premium, hedge out the direction
-- **Deposit USDC, get vault shares.** The vault sells options to buyers, and every premium flows into the pool.
-- **Delta-hedged automatically.** A keeper trades Phoenix perps so the vault isn't betting on price direction. What remains is mostly the option seller's edge: the premium collected, minus what moves actually cost.
-- **Losses are bounded by design:**
-  - The worst case of every option sold is always reserved.
-  - Exposure is capped per option, per market and for the whole vault.
-  - Hedge margin is capped as a share of the pool.
-
-## How the system works
+## How the system works (technical)
 
 ```mermaid
 flowchart TB
@@ -107,7 +169,7 @@ flowchart TB
 - **The price:** the CoinGecko average over a window around expiry, not a single moment, so one spike can't decide the payout. It's cross-checked against Phoenix's price.
 - **Signed, then a dispute window:** the oracle key signs the price on-chain. A short dispute window follows before claims open.
 
-**4. The vault's hedge on Phoenix (on Solana).** The vault has its own Phoenix trading account, owned by the vault itself and not by any person. Only the Torque program can sign for it, and it limits who can do what:
+**4. The vault's hedge on Phoenix (on Solana; on devnet, the demo fork).** The vault has its own Phoenix trading account, owned by the vault itself and not by any person. Only the Torque program can sign for it, and it limits who can do what:
 
 | Who | Can | Cannot |
 |---|---|---|
@@ -116,6 +178,15 @@ flowchart TB
 | Anyone else | nothing | |
 
 Margin sent to Phoenix is capped as a share of the pool.
+
+**The Phoenix demo fork.** Phoenix runs only on mainnet. To show the hedge working live rather than only in tests, we host a [Surfpool](https://surfpool.run) fork of Solana mainnet:
+- Phoenix's real programs run on it, loaded from mainnet.
+- Every minute a keeper copies Phoenix's live order books, splines and prices from mainnet onto the fork, so orders fill against today's real liquidity.
+- On the fork only, we write our own key into Phoenix's authority slots so our hedging trader can be registered and switched on. Nothing on the real Phoenix is touched, and the fork's keys can sign for nothing elsewhere.
+- The keeper reads the devnet vault's options, works out its delta per market and trades the matching Phoenix perps on the fork. The Vault page shows the positions, collateral, unrealised P&L and trades.
+- The fork restarts daily from a fresh copy of mainnet; the keeper sets itself up again on its own.
+
+On mainnet the same hedge runs through the Torque program's own CPI into Phoenix (tested in LiteSVM, below) with no fork and no patched authority.
 
 **5. Hedge keeper (off-chain service).** It keeps the vault neutral to price direction:
 
@@ -173,15 +244,18 @@ Listing a market takes two steps:
 - one admin call (`add_market`, with its own cap);
 - a config line naming its CoinGecko id, minimum volatility and strike range.
 
-**Live on devnet today:** SOL, BTC and ETH.
+**Live on devnet today (23):** BTC, ETH, SOL, ZEC, DOGE, LTC, XRP, kPEPE, kSHIB, kBONK, METADAO, ANT, GOLD, and the stocks MSTR, NVDA, SPCX, MU, AMD, TSLA, GOOGL, META, MSFT, AMZN.
 
 ## Live on devnet
 
 | | Address |
 |---|---|
 | Program | `FFrRdbCZNDkMH2RyEanQvYCXPE4LGqrJ2uwozkHse1dw` |
-| Vault | `8d9zZAoG9U9Qrn2Zwv2A4oaCrDStWQdToLF87FGxDX1d` |
-| Test USDC | `DqgiobKJQYosHJFypJkT17sghtSjYjcuAbYA684Kry8n` |
+| Vault | `GA5M6RPWuay2QFJsf6v4kSW6mvFmd5vDH7iQuxYGquYq` |
+| Test USDC | `GkQFmxVmdkaRN84BAnxzN423smHeWL3HP2hJML6gb5Ay` |
+| Pricer and status | `https://13-49-252-193.sslip.io/status` (also `/markets`, `/fork`) |
+
+Test tokens for Lock & earn are linked to each market on-chain (`set_asset_mint`); the app, pricer and faucet read them from the vault.
 
 All addresses are in `deploy/devnet.json`. Design decisions are recorded in `docs/DESIGN.md`.
 
@@ -198,13 +272,18 @@ node scripts/devnet-smoke.mjs                    # buys an option on devnet thro
 node scripts/keeper.mjs --config keeper.json     # vault hedge keeper (dry run unless --send)
 node scripts/option-hedge.mjs ...                # perp hedge for one option position
 node scripts/hedge.mjs --holding 120 --asset SOL # perp hedge for a spot holding, with backtest and put comparison
+node scripts/settler.mjs                         # settles expired series, then pays claims and returns locked tokens
+node scripts/fork-keeper.mjs --once --dry        # the Phoenix demo fork keeper (needs FORK_RPC_URL)
+node scripts/tokens-setup.mjs                    # devnet: one test token per market, linked to the vault
 ```
+
+The hosted setup (pricer, settler, keepers, the Surfpool fork and HTTPS) is in `deploy/server/README.md`.
 
 Behind an HTTPS proxy, run with `NODE_USE_ENV_PROXY=1`.
 
 ### The web app (`app/`)
 
-Protect, market chain, trade panel (buy, sell back, write, cover), portfolio and claims, settlement detail, Earn and the vault, with wallet connect through the Wallet Standard (Phantom, Solflare, Backpack). It reads the program on devnet and gets prices and signed quotes from the pricer.
+Markets, a market page per asset (Call or Put; Lock & earn, Buy or Sell; Open or Close), portfolio and claims, settlement detail and the vault, with wallet connect through the Wallet Standard (Phantom, Solflare, Backpack). It reads the program on devnet and gets prices and signed quotes from the pricer.
 
 ```bash
 node scripts/pricer.mjs                          # the app needs the pricer on :8787
@@ -213,19 +292,39 @@ cd app && npm install && npm run dev             # http://localhost:5173
 
 `VITE_PRICER_URL` and `VITE_RPC_URL` point it elsewhere. On devnet the wallet menu has "Get test USDC" (the pricer's faucet).
 
+## How Torque uses Solana
+
+Everything that holds money or enforces a rule is a Solana program, written with Anchor and live on devnet across 23 markets.
+
+- **The Torque program** holds the USDC vault, the markets, the option series and every position:
+  - **Signed quotes:** it checks each signed quote with Solana's ed25519 signature check, rejects a quote that has already been used, and enforces the trader's own price limit.
+  - **Worst case reserved:** when an option is sold, it sets aside the maximum payout, so the vault can never owe more than it holds.
+  - **Writers' collateral:** it holds writers' USDC in escrow, apart from LP funds.
+- **Lock & earn:** users' SPL tokens are locked in accounts owned by the program until settlement. At settlement the program sends the vault only the share above the user's chosen price and returns the rest, automatically. Anyone can trigger the return.
+- **Settlement on-chain:** the oracle's averaged price is recorded by the program, a dispute window follows, and claims are paid in USDC straight from the vault.
+- **Hedging on Phoenix (a Solana perps exchange):**
+  - The program has its own Phoenix trading account and calls Phoenix directly, so only the program can trade it. That path is tested against Phoenix's mainnet programs in LiteSVM.
+  - For the live demo, our keeper trades Phoenix's real programs on a hosted Solana mainnet fork (Surfpool) that copies Phoenix's live order books every minute.
+- **The app** uses Solana wallets (Phantom, Solflare, Backpack) through the Wallet Standard. It reads positions straight from chain, and every trade is one wallet transaction.
+
 ## How CoinGecko is used
 
-- `/simple/price`: spot price for quotes and for the hedge keeper.
-- `/coins/{id}/market_chart`: recent volatility for pricing and hedging, and the history for backtests. It will also give the settlement average.
-- `/coins/solana/contract/{mint}`: confirms which token a Solana mint is.
-- `/derivatives/exchanges/phoenix`: Phoenix funding and open interest, as a cross-check.
+CoinGecko is Torque's price source for pricing options, settling them and hedging the vault.
 
-Data provided by CoinGecko.
+- **Spot prices** (`/simple/price`): every quote the pricer signs starts from the live CoinGecko price, and the hedge keeper uses it to size the vault's Phoenix positions.
+- **Volatility** (`/coins/{id}/market_chart`): daily history gives each market's 30-day realised volatility. That sets the option's fair value (Black-Scholes) and the hedge ratio. The same history drives the backtests that compare a put against a perp hedge.
+- **Settlement** (`/coins/{id}/market_chart/range`): when a crypto option expires, the settler takes CoinGecko's 5-minute prices across a window around expiry and averages them, so one spike can't decide a payout. It cross-checks the average against Phoenix's mark price before signing it on-chain, and a dispute window follows. Stocks settle on Phoenix's mark, since their CoinGecko feed pauses outside market hours.
+- **Token checks** (`/coins/solana/contract/{mint}`): confirms which asset a Solana mint really is before it's listed.
+- **Phoenix cross-check** (`/derivatives/exchanges/phoenix`): Phoenix funding and open interest, shown next to each market.
+
+The key stays on the server and is never shipped to the browser. The app shows "Data provided by CoinGecko".
 
 ## How Phoenix is used
 
 - **Hedge sizing for users:** Phoenix's markets, order books, funding and margin tiers.
 - **The vault's own hedge:** the Torque program calls Phoenix directly (CPI) to place orders and move margin. This is tested end to end against Phoenix's mainnet programs in LiteSVM: register, deposit, short, close, withdraw, and the keeper's full cycle.
+- **Live on the demo fork:** onboarding (Ember USDC to PhUsd, register, enable, deposit) and market orders against real Phoenix programs and copied mainnet books. See *The Phoenix demo fork* above.
+- **Prices:** Phoenix marks and funding are shown next to each market and used to settle stocks.
 
 ## Trust and limits
 
@@ -235,8 +334,21 @@ Data provided by CoinGecko.
 - **Near expiry, at the money,** the hedge needs frequent trades.
 - **Stocks and commodities** can gap when their markets reopen, and perp prices can drift from the token's price.
 - **Phoenix's order book depth** limits how large a hedge can be.
+- **The demo fork is not Phoenix.** It runs Phoenix's code on copied mainnet data with a patched authority. Fills there show what the hedge would do, not what mainnet would give; there's no other trader on the fork to take the other side once a level is consumed until the next sync.
+- **Lock & earn gives up upside above your price,** in exchange for the USDC you're paid up front. On devnet the tokens are test tokens with no value.
 - **Not audited, and not financial advice.**
+
+## Roadmap
+
+- **Mainnet:** audit, then launch with a small vault and per-market caps; hedge through the program's own Phoenix CPI.
+- **Real tokens for Lock & earn:** wrapped SOL, cbBTC, tokenized stocks (xStocks) and gold, with the matching settlement feeds.
+- **Decentralised settlement:** several price signers and an on-chain check against Phoenix's mark, instead of one oracle key.
+- **More of Phoenix:** list every Phoenix perp that has a reliable CoinGecko price; size hedges to book depth.
+- **Writers' auto-roll:** relock and rewrite each week at a chosen distance from the price.
 
 ## Credits
 
-Phoenix SDK: `@ellipsis-labs/rise`, MIT licence, Ellipsis Labs.
+- Phoenix SDK: `@ellipsis-labs/rise`, MIT licence, Ellipsis Labs.
+- Phoenix client code adapted from [protean-bot](https://github.com/replico-labs/protean-bot).
+- [Surfpool](https://surfpool.run) for the mainnet fork; [LiteSVM](https://github.com/LiteSVM/litesvm) for program tests.
+- Data provided by [CoinGecko](https://www.coingecko.com).

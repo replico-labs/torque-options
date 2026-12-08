@@ -396,3 +396,75 @@ test("writer covers a capped call as a stop-loss, paid from their own collateral
   warp(key.expiry + 1n);
   await fails(trade({ side: "cover", trader: alice, traderUsdc: aliceUsdc, key, qty: P.toE6("1"), amount: USDC(20), validUntil: key.expiry + 60n }), alice, /Expired/, "after expiry");
 });
+
+test("covered calls on locked tokens: premium now, settled in the tokens", { skip }, async () => {
+  // A test SOL token (6 decimals: 1 token = 1 qty unit).
+  const solKp = Keypair.generate();
+  await kitSigner(solKp);
+  const solMint = solKp.publicKey;
+  await ok(
+    [
+      SystemProgram.createAccount({ fromPubkey: admin.publicKey, newAccountPubkey: solMint, lamports: Number(vm.minimumBalanceForRentExemption(BigInt(MINT_SIZE))), space: MINT_SIZE, programId: TOKEN_PROGRAM_ID }),
+      createInitializeMint2Instruction(solMint, 6, admin.publicKey, null),
+    ],
+    admin,
+    "test SOL mint"
+  );
+  const bobSol = await tokenAccount(bob.publicKey, solMint);
+  const aliceSol = await tokenAccount(alice.publicKey, solMint);
+  await ok([createMintToInstruction(solMint, bobSol, admin.publicKey, P.toE6("100")), createMintToInstruction(solMint, aliceSol, admin.publicKey, P.toE6("100"))], admin, "fund SOL");
+
+  await fails([P.setAssetMint({ admin: bob.publicKey, usdcMint, asset: "SOL", mint: solMint })], bob, /has_one|ConstraintHasOne|0x7d1/, "only the admin links a token");
+  await fails([P.setAssetMint({ admin: admin.publicKey, usdcMint, asset: "ETH", mint: solMint })], admin, /AccountNotInitialized|0xbc4/, "only a listed market");
+  await ok([P.setAssetMint({ admin: admin.publicKey, usdcMint, asset: "SOL", mint: solMint })], admin, "link SOL token");
+  const am = P.decodeAssetMint(account(P.assetMintPda(vault, "SOL")));
+  assert.equal(am.mint.toBase58(), solMint.toBase58());
+  await fails([P.setAssetMint({ admin: admin.publicKey, usdcMint, asset: "SOL", mint: solMint })], admin, /already in use|0x0/, "linked once");
+
+  const key = { asset: "SOL", kind: "covered", strike: P.toE6("80"), cap: 0n, expiry: now() + 7n * DAY };
+  const lock = ({ trader, tokens, usdcAcct, qty, amount, limit = amount, signer = quoter, side = "lock", tamper }) => {
+    const n = nonce++;
+    const validUntil = now() + 60n;
+    const message = P.quoteMessage({ side, vault, trader: trader.publicKey, key, qty, amount, validUntil, nonce: n });
+    const q = { qty, amount, limit, validUntil, nonce: n, ...tamper };
+    return [P.ed25519Ix({ publicKey: signer.publicKey, message, signature: P.sign(signer.secretKey, message) }), P.lockAndWrite({ writer: trader.publicKey, usdcMint, writerTokens: tokens, writerUsdc: usdcAcct, key, quote: q })];
+  };
+  const vaultUsdc = P.usdcVaultPda(vault);
+  const lockedAcct = P.lockedPda(vault, "SOL");
+
+  await fails(lock({ trader: bob, tokens: bobSol, usdcAcct: bobUsdc, qty: P.toE6("10"), amount: USDC(20), side: "write" }), bob, /MessageMismatch|0x1774/, "a write quote cannot be used to lock");
+  await fails(lock({ trader: bob, tokens: bobSol, usdcAcct: bobUsdc, qty: P.toE6("10"), amount: USDC(20), tamper: { qty: P.toE6("1") } }), bob, /MessageMismatch|0x1774/, "fewer tokens after signing");
+  await fails(lock({ trader: bob, tokens: aliceSol, usdcAcct: bobUsdc, qty: P.toE6("10"), amount: USDC(20) }), bob, /ConstraintTokenOwner|0x7d4|owner|Constraint/, "cannot lock someone else's tokens");
+  await fails(lock({ trader: bob, tokens: bobUsdc, usdcAcct: bobUsdc, qty: P.toE6("10"), amount: USDC(20) }), bob, /ConstraintTokenMint|0x7d3|mint|Constraint/, "must lock the market's token");
+  await fails(lock({ trader: bob, tokens: bobSol, usdcAcct: bobUsdc, qty: P.toE6("10"), amount: USDC(801) }), bob, /PriceOutOfBounds/, "premium above the strike value");
+
+  const bobUsdc0 = tokenBalance(bobUsdc);
+  const vault0 = tokenBalance(vaultUsdc);
+  await ok(lock({ trader: bob, tokens: bobSol, usdcAcct: bobUsdc, qty: P.toE6("10"), amount: USDC(20) }), bob, "lock 10 SOL, write a covered call at 80");
+  assert.equal(tokenBalance(bobSol), P.toE6("90"));
+  assert.equal(tokenBalance(lockedAcct), P.toE6("10"));
+  assert.equal(tokenBalance(bobUsdc) - bobUsdc0, USDC(20)); // premium now
+  assert.equal(vault0 - tokenBalance(vaultUsdc), USDC(20));
+  const series = P.seriesPda(vault, key);
+  assert.equal(P.decodeSeries(account(series)).kind, "covered");
+  assert.equal(P.decodeSeries(account(series)).writtenQty, P.toE6("10"));
+  assert.equal(P.decodeLocked(account(P.lockedPositionPda(series, bob.publicKey))).qty, P.toE6("10"));
+  // Nobody can buy a covered series from the vault.
+  await fails(trade({ side: "buy", trader: alice, traderUsdc: aliceUsdc, key, qty: P.toE6("1"), amount: USDC(2) }), alice, /BadSeries/, "covered series are not for sale");
+
+  await fails([P.claimLocked({ writer: bob.publicKey, usdcMint, writerTokens: bobSol, key })], bob, /NotSettled/, "claim before settlement");
+  warp(key.expiry + 60n);
+  await ok(settleIxs({ key, price: P.toE6("100"), windowStart: key.expiry - 60n, windowEnd: key.expiry + 30n }), bob, "settle at 100");
+  await fails([P.claimLocked({ writer: bob.publicKey, usdcMint, writerTokens: bobSol, key })], bob, /DisputeWindow/, "inside the dispute window");
+  warp(now() + 601n);
+  await fails([P.claimLocked({ caller: alice.publicKey, writer: bob.publicKey, usdcMint, writerTokens: aliceSol, key })], alice, /ConstraintTokenOwner|0x7d4|Constraint/, "cannot redirect the writer's tokens");
+  await ok([P.claimLocked({ caller: alice.publicKey, writer: bob.publicKey, usdcMint, writerTokens: bobSol, key })], alice, "anyone can crank the claim");
+  // At 100 the call is worth 10 x 20 = $200 = 2 SOL: the vault takes 2, Bob gets 8 back.
+  assert.equal(tokenBalance(P.inventoryPda(vault, "SOL")), P.toE6("2"));
+  assert.equal(tokenBalance(bobSol), P.toE6("98"));
+  assert.equal(tokenBalance(lockedAcct), 0n);
+  assert.equal(account(P.lockedPositionPda(series, bob.publicKey)), null, "closed");
+  assert.equal(P.decodeSeries(account(series)).writtenQty, 0n);
+  assert.equal(P.coveredOwed(P.toE6("10"), P.toE6("80"), P.toE6("100")), P.toE6("2"));
+  assert.equal(P.coveredOwed(P.toE6("10"), P.toE6("80"), P.toE6("70")), 0n);
+});

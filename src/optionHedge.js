@@ -21,7 +21,8 @@ export function positionGreeks({ kind, strike, cap = 0, days, qty, side, spot, v
     const a = leg("call", strike);
     const b = leg("call", cap);
     g = { price: a.price - b.price, delta: a.delta - b.delta, gamma: a.gamma - b.gamma, vega: a.vega - b.vega, theta: a.theta - b.theta };
-  } else throw new RangeError(`kind must be put or call, got ${kind}`);
+  } else if (kind === "covered") g = leg("call", strike); // a covered call: a plain (uncapped) call, settled in the locked tokens
+  else throw new RangeError(`kind must be put, call or covered, got ${kind}`);
   const sign = side === "written" ? -1 : side === "bought" ? 1 : NaN;
   if (Number.isNaN(sign)) throw new RangeError(`side must be bought or written, got ${side}`);
   return {

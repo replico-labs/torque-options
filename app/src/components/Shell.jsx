@@ -14,11 +14,9 @@ export const Mark = ({ size = 30 }) => (
 );
 
 const NAV = [
-  ["/", "Protect"],
-  ["/earn", "Earn"],
+  ["/markets", "Markets"],
   ["/vault", "Vault"],
   ["/portfolio", "Portfolio"],
-  ["/hedge", "Hedge"],
 ];
 
 export function TopBar() {
@@ -121,11 +119,15 @@ function WalletButton() {
     );
   const faucet = async () => {
     setOpen(false);
-    const t = toast({ kind: "pending", title: "Getting test USDC…" });
+    const t = toast({ kind: "pending", title: "Getting test USDC and tokens…" });
     try {
       const r = await api.faucet(account.address);
-      t.update({ kind: "ok", title: `${num(r.usdc, 0)} test USDC sent`, link: explorer("tx", r.signatures.at(-1)) });
+      const toks = Object.entries(r.tokens ?? {}).map(([a, n]) => `${num(n, n < 1 ? 4 : 0)} ${a}`);
+      t.update({ kind: "ok", title: `${num(r.usdc, 0)} test USDC${toks.length ? ` and ${toks.join(", ")}` : ""} sent`, link: explorer("tx", r.signatures.at(-1)) });
       refreshAll();
+      // The RPC can lag the faucet by a few seconds: read again shortly after.
+      setTimeout(refreshAll, 4000);
+      setTimeout(refreshAll, 12000);
     } catch (e) {
       t.update({ kind: "error", title: "Faucet", body: e.message });
     }
@@ -145,10 +147,13 @@ function WalletButton() {
               <>
                 <div className="mono">{num(balances.data.usdc)} USDC</div>
                 <div className="mono">{num(balances.data.sol, 3)} SOL for fees</div>
+                {Object.entries(balances.data.tokens ?? {}).sort((x, y) => x[0].localeCompare(y[0])).map(([a, n]) => (
+                  <div key={a} className="mono">{num(n, n < 1 ? 4 : 2)} test {a}</div>
+                ))}
               </>
             )}
           </div>
-          {NETWORK === "devnet" && <button role="menuitem" onClick={faucet}>Get test USDC</button>}
+          {NETWORK === "devnet" && <button role="menuitem" onClick={faucet}>Get test USDC and tokens</button>}
           <button role="menuitem" onClick={() => (navigator.clipboard.writeText(account.address), setOpen(false))}>Copy address</button>
           <a role="menuitem" href={explorer("address", account.address)} target="_blank" rel="noreferrer">View on explorer ↗</a>
           <button role="menuitem" onClick={() => (disconnect(), setOpen(false))}>Disconnect</button>
@@ -163,7 +168,7 @@ export function Footer() {
     <footer className="foot">
       <span>Data provided by CoinGecko · Hedged on Phoenix</span>
       <nav aria-label="Footer">
-        <Link to="/hedge">Hedge planner</Link>
+        <Link to="/markets">Markets</Link>
         <a href="https://github.com/replico-labs/torque-options#readme" target="_blank" rel="noreferrer">Docs</a>
         <Link to="/risk">Risk disclosure</Link>
         <span>Not audited</span>

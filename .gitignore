@@ -1,7 +1,7 @@
 node_modules/
 .env
-*.env
 .env.*
+*.env
 !.env.example
 *.keypair.json
 id.json
@@ -13,3 +13,4 @@ test-ledger/
 deploy/settlements/
 dist/
 deploy/status/
+deploy/fork-keys/

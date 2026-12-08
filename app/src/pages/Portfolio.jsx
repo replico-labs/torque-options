@@ -4,12 +4,23 @@ import { useWallet } from "../lib/wallet.jsx";
 import { useData, useNow, usePoll } from "../lib/store.jsx";
 import { usePortfolio, sideOf, useMedia, PHONE } from "../lib/hooks.js";
 import { api } from "../lib/api.js";
-import { claimIxs, claimWrittenIxs, sendIxs, plain } from "../lib/tx.js";
+import { claimIxs, claimWrittenIxs, claimLockedIxs, sendIxs, plain } from "../lib/tx.js";
+import { assetMint } from "../lib/chain.js";
 import { explorer } from "../lib/config.js";
-import { usd, price, pnl, tone, when, until, qty as fq } from "../lib/format.js";
+import { usd, price, pnl, tone, when, until, span, qty as fq } from "../lib/format.js";
 import { payoff } from "../lib/options.js";
 import { statusOf, Pill, Skel, Sheet } from "../components/Bits.jsx";
 import { TradePanel } from "../components/TradePanel.jsx";
+import HedgeTool from "../components/HedgeTool.jsx";
+import { LockedTab } from "../components/Locked.jsx";
+
+/** Portfolio's "Hedge a holding" section (also shown without a wallet). */
+const HedgeSection = () => (
+  <details className="card" id="hedge">
+    <summary><span className="h3">Hedge a holding</span><span className="small mu" style={{ marginLeft: "auto" }}>Phoenix perp or a put</span></summary>
+    <HedgeTool />
+  </details>
+);
 import { ConnectModal } from "../components/Shell.jsx";
 
 const KIND = { put: "Put", call: "Capped call" };
@@ -46,6 +57,7 @@ export default function Portfolio() {
           <b className="h3">Connect a wallet to see your options.</b>
           <button className="btn primary" onClick={() => setConnect(true)}>Connect wallet</button>
         </div>
+        <HedgeSection />
         {connect && <ConnectModal onClose={() => setConnect(false)} />}
       </main>
     );
@@ -130,7 +142,7 @@ export default function Portfolio() {
       </div>
 
       <div className="seg" role="tablist" aria-label="Positions">
-        {[["bought", phone ? "Protection" : "Protection (bought)"], ["written", "Written"], ["history", "History"]].map(([k, l]) => (
+        {[["bought", phone ? "Protection" : "Protection (bought)"], ["written", "Written"], ["locked", phone ? "Locked" : "Locked tokens"], ["history", "History"]].map(([k, l]) => (
           <button key={k} role="tab" aria-selected={tab === k} aria-pressed={tab === k} onClick={() => setTab(k)}>{l}</button>
         ))}
       </div>
@@ -192,11 +204,13 @@ export default function Portfolio() {
             </table>
           </div>
         )
+      ) : tab === "locked" ? (
+        <LockedTab items={pf.data?.locked ?? []} now={now} dispute={dispute} onClaim={async (l) => send(`Return your ${l.series.asset}`, claimLockedIxs({ owner: wallet.publicKey, series: l.series, mint: await assetMint(l.series.asset) }))} />
       ) : tab === "written" ? (
         <>
           <span className="small mu">Collateral is returned automatically after settlement. Claim by hand only if it has not arrived.</span>
           {written.length === 0 ? (
-            <div className="card empty"><b>You haven't written any options.</b><Link className="btn primary" to="/earn">See yield offers</Link></div>
+            <div className="card empty"><b>You haven't written any options.</b><Link className="btn primary" to="/markets">See markets</Link></div>
           ) : phone ? (
             <div className="col" style={{ gap: 8 }}>
               {written.map((w) => (
@@ -261,6 +275,7 @@ export default function Portfolio() {
             />
         </Sheet>
       )}
+      <HedgeSection />
     </main>
   );
 }
@@ -306,8 +321,8 @@ function History({ items, phone }) {
 const Empty = () => (
   <div className="card empty">
     <b className="h3">You have no protection yet.</b>
-    <span className="mu">Pick a price you want to protect and see the cost first.</span>
-    <Link className="btn primary" to="/">Protect →</Link>
+    <span className="mu">Open a market, pick a price you want to protect and see the cost first.</span>
+    <Link className="btn primary" to="/markets">See markets →</Link>
   </div>
 );
 

@@ -9,6 +9,11 @@ export function unit({ kind, strike, cap = 0, spot, vol, days }) {
     const p = leg("put", strike);
     return { value: p.price, delta: p.delta };
   }
+  if (kind === "covered") {
+    // A covered call is a plain call, settled in the locked tokens.
+    const c = leg("call", strike);
+    return { value: c.price, delta: c.delta };
+  }
   const a = leg("call", strike);
   const b = leg("call", cap);
   return { value: a.price - b.price, delta: a.delta - b.delta };

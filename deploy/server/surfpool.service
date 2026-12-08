@@ -1,0 +1,27 @@
+# The Phoenix demo fork: a Surfpool copy of Solana mainnet on this server.
+# Install (once):
+#   mkdir -p ~/surfpool
+#   sudo cp ~/torque/deploy/server/surfpool.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now surfpool
+#
+# It listens only on Docker's bridge (172.17.0.1), so the fork keeper container
+# can reach it and the internet cannot. Accounts load lazily from mainnet
+# through SOLANA_MAINNET_RPC_URL in ~/torque/.env. It restarts every day for a
+# fresh copy of mainnet; the fork keeper sets itself up again on its own.
+[Unit]
+Description=Phoenix demo fork (Surfpool mainnet fork)
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+User=ubuntu
+WorkingDirectory=/home/ubuntu/surfpool
+EnvironmentFile=/home/ubuntu/torque/.env
+ExecStart=/home/ubuntu/.local/bin/surfpool start --rpc-url ${SOLANA_MAINNET_RPC_URL} --host 172.17.0.1 --port 8899 --ws-port 8900 --no-tui --no-studio --no-deploy --yes --slot-time 400 --airdrop-amount 0 --disable-instruction-profiling --max-profiles 20 --log-level warn
+Restart=always
+RestartSec=5
+RuntimeMaxSec=1d
+
+[Install]
+WantedBy=multi-user.target

@@ -14,7 +14,8 @@ import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { ed25519 } from "@noble/curves/ed25519";
 
 export const PROGRAM_ID = new PublicKey(globalThis.process?.env?.TORQUE_PROGRAM_ID || "FFrRdbCZNDkMH2RyEanQvYCXPE4LGqrJ2uwozkHse1dw");
-export const KIND = { put: 0, call: 1 };
+export const KIND = { put: 0, call: 1, covered: 2 };
+const KIND_NAME = ["put", "call", "covered"];
 export const UNIT = 1_000_000n;
 
 const sha = (s) => Buffer.from(sha256(typeof s === "string" ? new TextEncoder().encode(s) : s));
@@ -63,6 +64,10 @@ export const positionPda = (series, owner) => pda([Buffer.from("position"), pk(s
 export const writtenPda = (series, writer) => pda([Buffer.from("written"), pk(series), pk(writer)]);
 export const noncePda = (vault, nonce) => pda([Buffer.from("nonce"), pk(vault), u64(nonce)]);
 export const hedgeUsdcPda = (vault) => pda([Buffer.from("hedge_usdc"), pk(vault)]);
+export const assetMintPda = (vault, asset) => pda([Buffer.from("asset_mint"), pk(vault), assetBytes(asset)]);
+export const lockedPda = (vault, asset) => pda([Buffer.from("locked"), pk(vault), assetBytes(asset)]);
+export const inventoryPda = (vault, asset) => pda([Buffer.from("inventory"), pk(vault), assetBytes(asset)]);
+export const lockedPositionPda = (series, writer) => pda([Buffer.from("locked_pos"), pk(series), pk(writer)]);
 
 // ---- argument encoders ----------------------------------------------------------
 const encConfig = (c) =>
@@ -74,7 +79,7 @@ const meta = (pubkey, isWritable = false, isSigner = false) => ({ pubkey: new Pu
 const ix = (keys, data) => new TransactionInstruction({ programId: PROGRAM_ID, keys, data });
 
 // ---- signed messages (must match sig.rs) -------------------------------------------
-const TAG = { buy: "TQBUY001", sell: "TQSEL001", settle: "TQSET001", write: "TQWRT001", cover: "TQCOV001" };
+const TAG = { buy: "TQBUY001", sell: "TQSEL001", settle: "TQSET001", write: "TQWRT001", cover: "TQCOV001", lock: "TQLCK001" };
 
 export function quoteMessage({ side, vault, trader, key, qty, amount, validUntil, nonce }) {
   return Buffer.concat([
@@ -367,7 +372,7 @@ export function decodeSeries(data) {
   return {
     vault: r.pk(),
     asset: r.bytes(8).toString("ascii").replace(/\0+$/, ""),
-    kind: r.u8() === 0 ? "put" : "call",
+    kind: KIND_NAME[r.u8()] ?? "unknown",
     strike: r.u64(),
     cap: r.u64(),
     expiry: r.i64(),
@@ -390,6 +395,95 @@ export function decodeWritten(data) {
 export function decodePosition(data) {
   const r = new Reader(Buffer.from(data), "Position");
   return { owner: r.pk(), series: r.pk(), qty: r.u64(), premiumPaid: r.u64() };
+}
+
+// ---- covered calls on locked tokens ---------------------------------------------------
+
+/** Admin: link a market to its token and create the vault's locked/inventory accounts. */
+export function setAssetMint({ admin, usdcMint, asset, mint }) {
+  const vault = vaultPda(usdcMint);
+  return ix(
+    [
+      meta(admin, true, true),
+      meta(vault),
+      meta(marketPda(vault, asset)),
+      meta(mint),
+      meta(assetMintPda(vault, asset), true),
+      meta(lockedPda(vault, asset), true),
+      meta(inventoryPda(vault, asset), true),
+      meta(TOKEN_PROGRAM_ID),
+      meta(SystemProgram.programId),
+    ],
+    Buffer.concat([disc("set_asset_mint"), assetBytes(asset)])
+  );
+}
+
+/** Lock `quote.qty` tokens and write a covered call to the vault; the premium is paid now. */
+export function lockAndWrite({ writer, usdcMint, writerTokens, writerUsdc, key, quote }) {
+  const vault = vaultPda(usdcMint);
+  const k = { ...key, kind: "covered", cap: 0n };
+  const series = seriesPda(vault, k);
+  return ix(
+    [
+      meta(writer, true, true),
+      meta(vault),
+      meta(marketPda(vault, k.asset)),
+      meta(assetMintPda(vault, k.asset)),
+      meta(series, true),
+      meta(lockedPositionPda(series, writer), true),
+      meta(noncePda(vault, quote.nonce), true),
+      meta(writerTokens, true),
+      meta(writerUsdc, true),
+      meta(lockedPda(vault, k.asset), true),
+      meta(usdcVaultPda(vault), true),
+      meta(SYSVAR_INSTRUCTIONS_PUBKEY),
+      meta(TOKEN_PROGRAM_ID),
+      meta(SystemProgram.programId),
+    ],
+    Buffer.concat([disc("lock_and_write"), encKey(k), encQuote(quote)])
+  );
+}
+
+/** After settlement: owed tokens to the vault, the rest back to the writer. Anyone may call. */
+export function claimLocked({ caller, writer, usdcMint, writerTokens, key }) {
+  const vault = vaultPda(usdcMint);
+  const k = { ...key, kind: "covered", cap: 0n };
+  const series = seriesPda(vault, k);
+  return ix(
+    [
+      meta(caller ?? writer, false, true),
+      meta(writer, true),
+      meta(vault),
+      meta(series, true),
+      meta(assetMintPda(vault, k.asset)),
+      meta(lockedPositionPda(series, writer), true),
+      meta(writerTokens, true),
+      meta(lockedPda(vault, k.asset), true),
+      meta(inventoryPda(vault, k.asset), true),
+      meta(TOKEN_PROGRAM_ID),
+    ],
+    disc("claim_locked")
+  );
+}
+
+export function decodeLocked(data) {
+  const r = new Reader(Buffer.from(data), "Locked");
+  return { writer: r.pk(), series: r.pk(), qty: r.u64(), premiumReceived: r.u64() };
+}
+
+export function decodeAssetMint(data) {
+  const r = new Reader(Buffer.from(data), "AssetMint");
+  return { vault: r.pk(), asset: r.bytes(8).toString("ascii").replace(/\0+$/, ""), mint: r.pk(), locked: r.pk(), inventory: r.pk() };
+}
+
+/** Tokens a settled covered call owes the vault (matches state.rs covered_owed). */
+export function coveredOwed(qty, strike, price) {
+  qty = BigInt(qty);
+  strike = BigInt(strike);
+  price = BigInt(price);
+  if (price <= strike) return 0n;
+  const owed = (qty * (price - strike) + price - 1n) / price;
+  return owed < qty ? owed : qty;
 }
 
 /** USD with 6 decimals as bigint ("68.25" or 68.25 -> 68250000n). */

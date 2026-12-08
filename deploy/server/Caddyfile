@@ -1,0 +1,5 @@
+# HTTPS for the pricer API. DOMAIN comes from ~/torque/.env (e.g. 13-51-20-7.sslip.io).
+{$DOMAIN} {
+	encode gzip
+	reverse_proxy pricer:8787
+}

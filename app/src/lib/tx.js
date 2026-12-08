@@ -91,6 +91,19 @@ export function tradeIxs({ side, owner, quote }) {
   return [ensureUsdc(owner), quote.verify, ix];
 }
 
+/** Lock tokens and write a covered call to the vault (premium paid now). */
+export function lockIxs({ owner, quote, mint }) {
+  return [
+    ensureUsdc(owner),
+    quote.verify,
+    P.lockAndWrite({ writer: owner, usdcMint, writerTokens: ata(owner, mint), writerUsdc: ata(owner), key: quote.onKey, quote: quote.onQuote }),
+  ];
+}
+export const claimLockedIxs = ({ owner, series, mint }) => [
+  createAssociatedTokenAccountIdempotentInstruction(owner, ata(owner, mint), owner, mint),
+  P.claimLocked({ caller: owner, writer: owner, usdcMint, writerTokens: ata(owner, mint), key: series.key }),
+];
+
 export const claimIxs = ({ owner, series }) => [ensureUsdc(owner), P.claim({ owner, usdcMint, ownerUsdc: ata(owner), key: series.key })];
 export const claimWrittenIxs = ({ owner, series }) => [ensureUsdc(owner), P.claimWritten({ caller: owner, writer: owner, usdcMint, writerUsdc: ata(owner), key: series.key })];
 

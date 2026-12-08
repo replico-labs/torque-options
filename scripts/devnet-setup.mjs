@@ -24,6 +24,7 @@ import {
   mintTo,
 } from "@solana/spl-token";
 import * as P from "../src/program/client.js";
+import { MARKETS } from "../src/markets.js";
 
 const args = Object.fromEntries(process.argv.slice(2).reduce((acc, a, i, all) => (a.startsWith("--") ? [...acc, [a.slice(2), all[i + 1]]] : acc), []));
 const RPC = process.env.SOLANA_DEVNET_RPC_URL || "https://api.devnet.solana.com";
@@ -88,7 +89,9 @@ Object.assign(state, {
 save();
 
 // 3. Markets.
-const caps = { SOL: 30_000, BTC: 30_000, ETH: 30_000 };
+// Every market in src/markets.js, at its cap. Existing markets are left as they are
+// (change a cap from the app's Admin page).
+const caps = Object.fromEntries(Object.entries(MARKETS).map(([a, m]) => [a, m.cap]));
 state.markets = state.markets ?? {};
 for (const [asset, cap] of Object.entries(caps)) {
   const m = P.marketPda(vault, asset);
@@ -107,7 +110,10 @@ const vaultBalance = Number((await connection.getTokenAccountBalance(P.usdcVault
 if (vaultBalance < seed) {
   const usdcAta = await getOrCreateAssociatedTokenAccount(connection, admin, usdcMint, admin.publicKey);
   const need = seed - vaultBalance;
-  await mintTo(connection, admin, usdcMint, usdcAta.address, admin, USDC(need));
+  // After faucet-setup.mjs the faucet key is the mint authority.
+  const faucetFile = `${K}/faucet.json`;
+  const minter = existsSync(faucetFile) ? Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(faucetFile, "utf8")))) : admin;
+  await mintTo(connection, admin, usdcMint, usdcAta.address, minter, USDC(need));
   await send([
     createAssociatedTokenAccountIdempotentInstruction(admin.publicKey, sharesAta, admin.publicKey, P.shareMintPda(vault)),
     P.deposit({ user: admin.publicKey, usdcMint, userUsdc: usdcAta.address, userShares: sharesAta, amount: USDC(need) }),

@@ -32,7 +32,8 @@ import { keeperContext, resolvePhoenix, step } from "../src/keeper/keeper.js";
 import { CoinGecko, ATTRIBUTION } from "../src/clients/coingecko.js";
 import { Phoenix } from "../src/clients/phoenix.js";
 import { realizedVol } from "../src/math/vol.js";
-import { market as listed } from "../src/markets.js";
+import { market as listed, symbolOf } from "../src/markets.js";
+import { Prices } from "../src/prices.js";
 
 const args = Object.fromEntries(
   process.argv.slice(2).reduce((acc, a, i, all) => (a.startsWith("--") ? [...acc, [a.slice(2), all[i + 1]?.startsWith("--") || all[i + 1] === undefined ? "true" : all[i + 1]]] : acc), [])
@@ -44,11 +45,12 @@ if (!args.config) {
 const conf = JSON.parse(readFileSync(args.config, "utf8"));
 const SEND = args.send === "true";
 const interval = Number(args.interval || 30) * 1000;
-const asset = (conf.asset || "SOL").toUpperCase();
+const asset = symbolOf(conf.asset || "SOL") ?? String(conf.asset);
 const info = listed(asset);
 const connection = new Connection(conf.rpcUrl || process.env.SOLANA_RPC_URL, "confirmed");
 const cg = new CoinGecko();
 const phoenix = new Phoenix();
+const prices = new Prices({ cg, phoenix });
 
 let hedger = null;
 if (SEND) {
@@ -93,8 +95,7 @@ async function snapshot() {
 }
 
 async function inputs() {
-  const [price, daily, params] = await Promise.all([cg.simplePrice([info.coinGeckoId]), cg.dailyPrices(info.coinGeckoId, 31), phoenix.params(info.phoenix).catch(() => null)]);
-  const spot = price[info.coinGeckoId].usd;
+  const [spot, daily, params] = await Promise.all([prices.spot(asset), prices.daily(asset, 31), phoenix.params(info.phoenix).catch(() => null)]);
   const vol = Math.max(realizedVol(daily.map((p) => p.price)), info.volFloor);
   return { spot, vol, mark: params?.mark ?? spot, now: Math.floor(Date.now() / 1000) };
 }

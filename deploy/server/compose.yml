@@ -1,0 +1,62 @@
+# Runs on the VPS:  cd ~/torque && docker compose -f deploy/server/compose.yml up -d --build
+# Needs, next to this repo copy (never in git):
+#   ~/torque/.env                     COINGECKO_API_KEY=..., DOMAIN=<ip-with-dashes>.sslip.io,
+#                                     SOLANA_DEVNET_RPC_URL=..., SOLANA_MAINNET_RPC_URL=... (fork source)
+#   ~/torque-keys/quote-signer.json   the pricer's signing key
+#   ~/torque-keys/oracle-signer.json  the settler's signing key
+name: torque
+
+x-service: &service
+  build: { context: ../.., dockerfile: Dockerfile }
+  image: torque-services
+  restart: unless-stopped
+  env_file: ../../.env
+  volumes:
+    - ${HOME}/torque-keys:/root/.config/torque-keys:ro
+    - status:/app/deploy/status
+    - settlements:/app/deploy/settlements
+  logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }
+
+services:
+  pricer:
+    <<: *service
+    command: ["node", "scripts/pricer.mjs"]
+    expose: ["8787"]
+
+  settler:
+    <<: *service
+    command: ["node", "scripts/settler.mjs", "--send", "--interval", "60"]
+
+  # The Phoenix demo fork keeper. Surfpool itself runs on the host (see
+  # surfpool.service); this container sets up our trader there, refreshes
+  # Phoenix's prices and books from mainnet each minute, and hedges the devnet
+  # vault's delta on the fork's Phoenix perps.
+  fork:
+    <<: *service
+    command: ["node", "scripts/fork-keeper.mjs", "--interval", "60"]
+    environment:
+      FORK_RPC_URL: http://host.docker.internal:8899
+      PRICER_URL: http://pricer:8787
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes:
+      - status:/app/deploy/status
+      - fork_keys:/app/deploy/fork-keys
+    depends_on: [pricer]
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    env_file: ../../.env
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [pricer]
+
+volumes:
+  status:
+  fork_keys:
+  settlements:
+  caddy_data:
+  caddy_config:
